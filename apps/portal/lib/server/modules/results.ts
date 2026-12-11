@@ -72,7 +72,12 @@ async function resolveSignatories(
     uniqueIds.length
       ? prisma.classGroup.findMany({
           where: { id: { in: uniqueIds } },
-          select: { id: true, formTeacher: { select: { signatureUrl: true, user: { select: { firstName: true, lastName: true } } } } },
+          select: {
+            id: true,
+            formTeacher: {
+              select: { signatureUrl: true, user: { select: { firstName: true, lastName: true, admin: { select: { signatureUrl: true } } } } },
+            },
+          },
         })
       : Promise.resolve([]),
   ]);
@@ -86,7 +91,10 @@ async function resolveSignatories(
   const formTeachersByClassGroup = new Map<string, { name: string; signatureUrl: string | null }>();
   for (const cg of classGroups) {
     if (!cg.formTeacher) continue;
-    formTeachersByClassGroup.set(cg.id, { name: `${cg.formTeacher.user.firstName} ${cg.formTeacher.user.lastName}`, signatureUrl: cg.formTeacher.signatureUrl });
+    formTeachersByClassGroup.set(cg.id, {
+      name: `${cg.formTeacher.user.firstName} ${cg.formTeacher.user.lastName}`,
+      signatureUrl: cg.formTeacher.user.admin?.signatureUrl || cg.formTeacher.signatureUrl,
+    });
   }
   return {
     principalName: principalAdmin ? `${principalAdmin.user.firstName} ${principalAdmin.user.lastName}` : null,

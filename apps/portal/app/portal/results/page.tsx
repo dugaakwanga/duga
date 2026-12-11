@@ -186,6 +186,8 @@ export default function ResultsPage() {
   const [classSubjects, setClassSubjects] = useState<TeacherClassSubject[]>([]);
   const [terms, setTerms] = useState<TermOption[]>([]);
   const [activeTermId, setActiveTermId] = useState<string>("");
+  const [prepareClassId, setPrepareClassId] = useState("");
+  const [preparing, setPreparing] = useState(false);
   const [submissions, setSubmissions] = useState<Record<string, SubStatus>>({});
   const [config, setConfig] = useState<ResultConfig | null>(null);
   const [gradingScale, setGradingScale] = useState<ReportCardPdfGradeBand[]>([]);
@@ -818,6 +820,50 @@ export default function ResultsPage() {
     }
   }
 
+  async function prepareClassResults() {
+    if (!prepareClassId || !activeTermId) {
+      setRankMsg("Choose a class and active term first.");
+      return;
+    }
+    if (!(await persistScores())) return;
+    setPreparing(true);
+    setRankMsg("");
+    try {
+      const result = await api<{ count: number }>("results/collate", {
+        method: "POST",
+        body: { classGroupId: prepareClassId, termId: activeTermId },
+      });
+      setRankMsg(`${result.count} report cards prepared from saved subject scores.`);
+      await loadData();
+    } catch (e) {
+      setRankMsg((e as Error).message);
+    } finally {
+      setPreparing(false);
+    }
+  }
+
+  function downloadClassCsv(rows: ReportCard[], className: string) {
+    const subjects = [...new Set(rows.flatMap((rc) => (rc.items ?? []).map((item) => item.subject.name)))].sort();
+    const components = config?.components.map((component) => component.name) ?? [];
+    const headers = ["Class", "Term", "Student", "Admission number", "Average", "Position", ...subjects.flatMap((subject) => [...components.map((component) => `${subject} ${component}`), `${subject} CA`, `${subject} Exam`, `${subject} Total`, `${subject} Grade`]), "Teacher comment", "Principal comment"];
+    const quote = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+    const lines = [headers, ...rows.map((rc) => {
+      const bySubject = new Map((rc.items ?? []).map((item) => [item.subject.name, item]));
+      return [className, rc.term?.name, `${rc.student.user.lastName} ${rc.student.user.firstName}`, rc.student.admissionNumber, rc.average, rc.position,
+        ...subjects.flatMap((subject) => {
+          const item = bySubject.get(subject);
+          return [...components.map((component) => item?.componentScores?.[component]), item?.ca, item?.exam, item?.total, item?.grade];
+        }), rc.remark, rc.principalComment];
+    })];
+    const blob = new Blob(["\uFEFF", lines.map((line) => line.map(quote).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${className} results.csv`.replace(/[\\/:*?"<>|]/g, "-");
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   async function loadData() {
     try {
       const d = await api<{ reportCards?: ReportCard[]; config?: ResultConfig; submissions?: Record<string, SubStatus> }>("results");
@@ -858,6 +904,8 @@ export default function ResultsPage() {
       return map;
     }, new Map<string, SubmissionRow[]>()),
   ).sort(([a], [b]) => classNameCompare(a, b));
+  const resultClasses = [...new Map(classSubjects.map((cs) => [cs.classGroup.id, cs.classGroup])).values()]
+    .sort((a, b) => classNameCompare(`${a.level.name} ${a.name}`, `${b.level.name} ${b.name}`));
 
   const draftMaximums = scoreMaximums(draft.components);
   const savedStudents = sheet?.rows.filter((row) =>
@@ -895,6 +943,18 @@ export default function ResultsPage() {
       />
 
       {error && <Alert tone="danger">{error}</Alert>}
+
+      {(role === "ADMIN" || role === "OWNER") && (
+        <Card title="Prepare class report cards" style={{ marginBottom: 24 }}>
+          <p style={{ marginTop: 0, color: "var(--duga-muted)" }}>Select a class and term to prepare report cards from saved subject scores. Class teachers can then review each child, add comments and assessments, and submit the results for admin review.</p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,220px),1fr))", gap: 12, alignItems: "end" }}>
+            <Field label="Class"><Select value={prepareClassId} onChange={(event) => setPrepareClassId(event.target.value)}><option value="">Select a class</option>{resultClasses.map((group) => <option key={group.id} value={group.id}>{group.level.name} {group.name}</option>)}</Select></Field>
+            <Field label="Term"><Select value={activeTermId} disabled={!terms.length} onChange={(event) => setActiveTermId(event.target.value)}>{terms.map((term) => <option key={term.id} value={term.id}>{term.name} · {term.session.name}</option>)}</Select></Field>
+            <Button variant="accent" loading={preparing} disabled={!prepareClassId || !activeTermId} onClick={() => void prepareClassResults()}>Prepare report cards</Button>
+          </div>
+          {rankMsg && <Alert tone={rankMsg.includes("prepared") || rankMsg.includes("Saved") ? "success" : "info"}>{rankMsg}</Alert>}
+        </Card>
+      )}
 
       {/* Staff can open score sheets from their teaching assignments or the submissions overview. */}
       {(role === "ADMIN" || role === "OWNER") && sheet && (
@@ -1196,6 +1256,11 @@ export default function ResultsPage() {
                     {publishedCount}/{rows.length} published
                   </Badge>
                 </summary>
+                {(role === "ADMIN" || role === "OWNER") && (
+                  <div style={{ display: "flex", justifyContent: "flex-end", margin: "8px 0" }}>
+                    <Button size="sm" variant="outline" onClick={() => downloadClassCsv(rows, className)}>Download class CSV</Button>
+                  </div>
+                )}
                 <div style={{ marginTop: 8 }}>
                   <Table headers={["Student", "Term", "Average", "Position", "Status", ""]}>
                     {rows.map((rc) => (

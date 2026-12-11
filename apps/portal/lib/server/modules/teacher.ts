@@ -1,4 +1,4 @@
-import { prisma, getDefaultGradingScale, getResultConfig } from "@duga/core/server";
+import { prisma, getDefaultGradingScale, getResultConfig, computeScoreTotals } from "@duga/core/server";
 import type { Module } from ".";
 import { can, str, resolveSection, canonicalAdmissionNumber } from "../helpers";
 
@@ -254,10 +254,12 @@ export const teacherModule: Module = {
       // whoever teaches it — this is the whole point of the class-teacher
       // view: seeing how the class does outside the subject(s) this teacher
       // personally handles.
+      const resultConfig = await getResultConfig(schoolId, selected.level.section);
+      const maxScore = resultConfig.caCap + resultConfig.examCap;
       const items = classSubjects.length && activeTerm
         ? await prisma.subjectScore.findMany({
             where: { schoolId, termId: activeTerm.id, classSubjectId: { in: classSubjects.map((cs) => cs.id) } },
-            select: { total: true, classSubjectId: true },
+            select: { total: true, scores: true, classSubjectId: true },
           })
         : [];
       const bySubject = new Map<string, { total: number; count: number; pass: number; teacherName: string }>();
@@ -272,16 +274,19 @@ export const teacherModule: Module = {
       const nameById = new Map(classSubjects.map((cs) => [cs.id, cs.subject.name]));
       for (const item of items) {
         const e = bySubject.get(item.classSubjectId ?? "");
-        if (!e || item.total === null) continue;
-        e.total += item.total;
+        const scoreValues = item.scores && typeof item.scores === "object" ? Object.values(item.scores as Record<string, unknown>) : [];
+        const hasMarks = scoreValues.some((score) => typeof score === "number" && Number.isFinite(score));
+        if (!e || item.total === null || !hasMarks || maxScore <= 0) continue;
+        const percentage = (Number(item.total) / maxScore) * 100;
+        e.total += percentage;
         e.count += 1;
-        if (item.total >= 50) e.pass += 1;
+        if (percentage >= 50) e.pass += 1;
       }
       const subjects = [...bySubject.entries()]
         .map(([csId, e]) => ({
           name: nameById.get(csId) ?? "",
           teacherName: e.teacherName,
-          value: e.count === 0 ? 0 : Math.round(e.total / e.count),
+          value: e.count === 0 ? 0 : Math.round((e.total / e.count) * 10) / 10,
           passRate: e.count === 0 ? 0 : Math.round((e.pass / e.count) * 100),
           count: e.count,
         }))
@@ -354,6 +359,8 @@ export const teacherModule: Module = {
         prisma.classSubject.findMany({ where: { schoolId, classGroupId: student.classGroup.id }, select: { id: true } }),
         getDefaultGradingScale(schoolId, student.classGroup.level.section),
       ]);
+      const resultConfig = await getResultConfig(schoolId, section);
+      const maxScore = resultConfig.caCap + resultConfig.examCap;
       const scoreRows = activeTerm && classSubjects.length
         ? await prisma.subjectScore.findMany({
             where: { schoolId, termId: activeTerm.id, studentId, classSubjectId: { in: classSubjects.map((s) => s.id) } },
@@ -361,29 +368,30 @@ export const teacherModule: Module = {
           })
         : [];
       const reportItems = scoreRows.map((row) => {
-        const total = row.total;
+        const scores = row.scores as Record<string, number | null> | null;
+        const hasConfiguredScores = scores && resultConfig.components.some((component) => Object.hasOwn(scores, component.name));
+        const calculated = hasConfiguredScores ? computeScoreTotals(resultConfig, scores) : null;
+        const ca = calculated?.ca ?? row.caTotal;
+        const exam = calculated?.exam ?? row.examTotal;
+        const total = calculated?.total ?? row.total;
         const band = gradingScale.find((b) => total >= b.min && total <= b.max);
-        return { id: row.id, subject: row.classSubject.subject, ca: row.caTotal, exam: row.examTotal, total, grade: band?.grade ?? null, position: null, classAverage: null, componentScores: row.scores as Record<string, number> | null };
+        return { id: row.id, subject: row.classSubject.subject, ca, exam, total, grade: band?.grade ?? null, position: null, classAverage: null, componentScores: scores };
       });
-      const average = reportItems.length ? reportItems.reduce((sum, item) => sum + item.total, 0) / reportItems.length : null;
+      // A SubjectScore row can exist before any mark is entered. Exclude
+      // those empty rows from the live performance average and list.
+      const scoredItems = reportItems.filter((item) => item.componentScores && Object.values(item.componentScores).some((score) => typeof score === "number" && Number.isFinite(score)));
+      const average = scoredItems.length && maxScore > 0 ? (scoredItems.reduce((sum, item) => sum + item.total, 0) / scoredItems.length / maxScore) * 100 : null;
+      const sortedScores = [...scoredItems].sort((a, b) => a.subject.name.localeCompare(b.subject.name));
 
       const records = await prisma.studentAttendance.findMany({ where: { schoolId, studentId }, select: { status: true } });
       const present = records.filter((r) => r.status === "PRESENT" || r.status === "LATE").length;
 
-      // Everything below powers the "Preview final draft" button in My
-      // Class — it must render through the exact same PDF as what the
-      // student/parent ultimately sees, not a hand-rolled summary, so the
-      // teacher is actually previewing the real thing.
-      const config = await getResultConfig(schoolId, section);
-
       return {
         student: { id: student.id, name: `${student.user.lastName} ${student.user.firstName}`, admissionNumber: student.admissionNumber, photoUrl: student.photoUrl },
-        classGroupName: `${student.classGroup.level.name} ${student.classGroup.name}`,
         activeTerm: activeTerm ? { id: activeTerm.id, name: activeTerm.name, startDate: activeTerm.startDate, endDate: activeTerm.endDate, sessionName: activeTerm.session?.name ?? null } : null,
-        reportCard: activeTerm ? { id: student.id, average, position: null, classSize: null, gpa: null, remark: null, psychomotor: null, coCurricular: null, attendanceRemark: null, studentAge: null, schoolDaysOpened: null, daysPresent: null, daysRecorded: null, feesOwed: null, nextTermFees: null, feesPayableBy: null, formMasterName: null, principalComment: null, principalName: null, items: reportItems, teacherSubmittedAt: null } : null,
+        currentPerformance: { average, items: sortedScores },
         attendance: { total: records.length, present, rate: records.length ? Math.round((present / records.length) * 100) : 0 },
         gradingScale,
-        components: config.components,
       };
     },
   },
