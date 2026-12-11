@@ -287,7 +287,7 @@ export default function TeacherHomePage() {
                                   {s.classGroup._count.students} students · {s._count.lessonNotes} notes · {s._count.assignments} assignments · {s._count.tests} CBT
                                 </div>
                               </div>
-                              <Link href={`/portal/results?classSubject=${s.id}`} className="duga-btn duga-btn--outline duga-btn--sm">Students & scores</Link>
+                              <Link href={`/portal/teacher/subjects/${s.id}`} className="duga-btn duga-btn--outline duga-btn--sm">Enter or upload scores</Link>
                             </div>
                           ))}
                         </div>
