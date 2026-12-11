@@ -1,6 +1,6 @@
 ﻿import crypto from "crypto";
 import type { Module } from ".";
-import { can, str, num } from "../helpers";
+import { can, str, num, sectionsOfTeacher } from "../helpers";
 import { generateSmartTimetable } from "./timetable";
 import { findSchemeChunks } from "./scheme";
 import { findTextbookChunks } from "./textbooks";
@@ -545,18 +545,28 @@ export const aiModule: Module = {
         if (ctx.session.user.role === "TEACHER") {
           const teacherId = ctx.session.user.teacher?.id;
           if (!teacherId) throw new Error("Teacher profile not found");
-          const ownClass = card.classGroupId
-            ? await prisma.classGroup.findFirst({ where: { id: card.classGroupId, formTeacherId: teacherId }, select: { id: true } })
-            : null;
-          if (!ownClass) {
-            const err = new Error("Only the class teacher can draft this overall comment") as Error & { status?: number };
-            err.status = 403;
-            throw err;
-          }
           if (voice === "principal") {
-            const err = new Error("Only school staff can draft the principal's comment") as Error & { status?: number };
-            err.status = 403;
-            throw err;
+            const designation = ctx.session.user.teacher?.designation ?? "";
+            if (!/head\s*teacher|head\s*of\s*school|principal/i.test(designation)) {
+              const err = new Error("Only the designated Head Teacher can draft the head-of-school comment") as Error & { status?: number };
+              err.status = 403;
+              throw err;
+            }
+            const sections = await sectionsOfTeacher(teacherId);
+            if (sections.length && card.classGroup && !sections.some((name) => name.toLowerCase() === card.classGroup!.level.section.toLowerCase())) {
+              const err = new Error("This report card is outside your assigned school section") as Error & { status?: number };
+              err.status = 403;
+              throw err;
+            }
+          } else {
+            const ownClass = card.classGroupId
+              ? await prisma.classGroup.findFirst({ where: { id: card.classGroupId, formTeacherId: teacherId }, select: { id: true } })
+              : null;
+            if (!ownClass) {
+              const err = new Error("Only the class teacher can draft this overall comment") as Error & { status?: number };
+              err.status = 403;
+              throw err;
+            }
           }
         }
         const scale = await getDefaultGradingScale(ctx.session.user.schoolId, card.classGroup?.level.section);

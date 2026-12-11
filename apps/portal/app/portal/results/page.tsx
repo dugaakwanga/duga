@@ -47,6 +47,7 @@ interface ReportCard {
   classGroupId?: string | null;
   status: string;
   isPublished: boolean;
+  isFormTeacher?: boolean;
   teacherSubmittedAt?: string | null;
   average: number | null;
   position: number | null;
@@ -180,6 +181,7 @@ function gradeBandColor(score: number | null | undefined, scale: ReportCardPdfGr
 
 export default function ResultsPage() {
   const [role, setRole] = useState<string>("");
+  const [isHeadTeacher, setIsHeadTeacher] = useState(false);
   const [cards, setCards] = useState<ReportCard[]>([]);
   const [classSubjects, setClassSubjects] = useState<TeacherClassSubject[]>([]);
   const [terms, setTerms] = useState<TermOption[]>([]);
@@ -333,21 +335,25 @@ export default function ResultsPage() {
       const effectiveConfig = reportCardConfig.sectionLabel
         ? reportCardConfig
         : { ...reportCardConfig, sectionLabel: rc.classGroup ? `${rc.classGroup.level.section} Section`.toUpperCase() : null };
+      const editingThisCard = detailsTarget?.id === rc.id;
       const url = await renderReportCardPreviewUrl(school, effectiveConfig, {
         student: { ...rc.student.user, admissionNumber: rc.student.admissionNumber, photoUrl: rc.student.photoUrl, gender: rc.student.gender },
         className: rc.classGroup ? `${rc.classGroup.level.name} ${rc.classGroup.name}` : null,
         term: rc.term, sessionName: rc.term?.session?.name ?? null, average: rc.average,
         position: rc.position, classSize: rc.classSize ?? null, gpa: rc.gpa ?? null,
         items: rc.items ? rc.items.map((i) => ({ ...i, remark: i.remark ?? null, position: i.position ?? null })) : null,
-        psychomotor: rc.psychomotor ?? null, coCurricular: rc.coCurricular ?? null,
+        psychomotor: editingThisCard ? detailsForm.psychomotor : rc.psychomotor ?? null,
+        coCurricular: editingThisCard ? detailsForm.coCurricular : rc.coCurricular ?? null,
         attendanceRemark: rc.attendanceRemark ?? null, studentAge: rc.studentAge ?? null,
-        schoolDaysOpened: rc.schoolDaysOpened ?? null, daysPresent: rc.daysPresent ?? null,
+        schoolDaysOpened: rc.schoolDaysOpened ?? null,
+        daysPresent: editingThisCard && detailsForm.daysPresent !== "" ? Number(detailsForm.daysPresent) : rc.daysPresent ?? null,
         daysRecorded: rc.daysRecorded ?? null,
         feesOwed: rc.feesOwed != null ? Number(rc.feesOwed) : null,
         nextTermFees: rc.nextTermFees != null ? Number(rc.nextTermFees) : null,
-        feesPayableBy: rc.feesPayableBy ?? null, remark: rc.remark ?? null,
+        feesPayableBy: rc.feesPayableBy ?? null,
+        remark: editingThisCard ? detailsForm.remark : rc.remark ?? null,
         formMasterName: rc.formMasterName ?? null, formMasterSignatureUrl: rc.formMasterSignatureUrl ?? null,
-        principalComment: rc.principalComment ?? null, principalName: rc.principalName ?? null,
+        principalComment: editingThisCard ? detailsForm.principalComment : rc.principalComment ?? null, principalName: rc.principalName ?? null,
         principalDesignation: rc.principalDesignation ?? null, principalSignatureUrl: rc.principalSignatureUrl ?? null,
       }, config?.components, gradingScale.length ? gradingScale : undefined);
       if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
@@ -451,10 +457,13 @@ export default function ResultsPage() {
     setDetailsSaving(true);
     try {
       const body = {
-        psychomotor: detailsForm.psychomotor,
-        coCurricular: detailsForm.coCurricular,
-        remark: detailsForm.remark,
-        daysPresent: detailsForm.daysPresent === "" ? (detailsTarget.daysPresentOverride != null ? null : undefined) : Number(detailsForm.daysPresent),
+        ...(role !== "TEACHER" || detailsTarget.isFormTeacher ? {
+          psychomotor: detailsForm.psychomotor,
+          coCurricular: detailsForm.coCurricular,
+          remark: detailsForm.remark,
+          daysPresent: detailsForm.daysPresent === "" ? (detailsTarget.daysPresentOverride != null ? null : undefined) : Number(detailsForm.daysPresent),
+        } : {}),
+        ...(role === "TEACHER" && isHeadTeacher ? { principalComment: detailsForm.principalComment } : {}),
         ...(role === "TEACHER" ? {} : {
           principalComment: detailsForm.principalComment,
           feesOwed: detailsForm.feesOwed === "" ? undefined : Number(detailsForm.feesOwed),
@@ -550,6 +559,7 @@ export default function ResultsPage() {
     void section;
     api<{
       role: string;
+      isHeadTeacher?: boolean;
       reportCards?: ReportCard[];
       classSubjects?: TeacherClassSubject[];
       terms?: TermOption[];
@@ -562,6 +572,7 @@ export default function ResultsPage() {
     }>("results")
       .then((d) => {
         setRole(d.role);
+        setIsHeadTeacher(d.isHeadTeacher ?? false);
         setCards(d.reportCards ?? []);
         setClassSubjects(d.classSubjects ?? []);
         setTerms(d.terms ?? []);
@@ -1341,11 +1352,11 @@ export default function ResultsPage() {
               <Button variant="ghost" onClick={() => setDetailsTarget(null)}>Cancel</Button>
               {role === "TEACHER" && <Button variant="outline" onClick={() => void viewParentResult(detailsTarget)} loading={reportPreviewing}>View parent result</Button>}
               <Button onClick={() => void saveDetails()} loading={detailsSaving}>Save</Button>
-              {role === "TEACHER" && <Button variant="accent" onClick={() => void saveAndSubmitDetails()} loading={detailsSaving}>Save &amp; submit</Button>}
+              {role === "TEACHER" && detailsTarget.isFormTeacher && <Button variant="accent" onClick={() => void saveAndSubmitDetails()} loading={detailsSaving}>Save &amp; submit</Button>}
             </div>
           }
         >
-          <Field label="Psychomotor & affective domain" hint="Graded A (best) to E.">
+          {(role !== "TEACHER" || detailsTarget.isFormTeacher) && <Field label="Psychomotor & affective domain" hint="Graded A (best) to E.">
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 10 }}>
               {Object.keys(detailsForm.coCurricular).map((trait) => (
                 <div key={trait} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -1361,8 +1372,8 @@ export default function ResultsPage() {
                 </div>
               ))}
             </div>
-          </Field>
-          <Field label="Behavioral assessment" hint="Graded A (best) to E.">
+          </Field>}
+          {(role !== "TEACHER" || detailsTarget.isFormTeacher) && <Field label="Behavioral assessment" hint="Graded A (best) to E.">
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 10 }}>
               {Object.keys(detailsForm.psychomotor).map((trait) => (
                 <div key={trait} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -1378,8 +1389,8 @@ export default function ResultsPage() {
                 </div>
               ))}
             </div>
-          </Field>
-          {role === "TEACHER" && (
+          </Field>}
+          {role === "TEACHER" && detailsTarget.isFormTeacher && (
             <>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
                 <Field label="Times school opened" hint="Calculated from term dates, school days and calendar closures.">
@@ -1392,7 +1403,7 @@ export default function ResultsPage() {
               <Alert tone="info">Next term resumption: {detailsTarget.feesPayableBy ? new Date(detailsTarget.feesPayableBy).toLocaleDateString() : "Set the next term start date in Settings → Terms."}</Alert>
             </>
           )}
-          <Field
+          {(role !== "TEACHER" || detailsTarget.isFormTeacher) && <Field
             label="Class Teacher's Comment"
             hint={detailsTarget.formMasterName ? `Signed by ${detailsTarget.formMasterName} (this class's form teacher).` : "Assign a form teacher to this class to have their name and signature attached."}
           >
@@ -1400,8 +1411,8 @@ export default function ResultsPage() {
               <Textarea rows={2} value={detailsForm.remark} onChange={(e) => setDetailsForm({ ...detailsForm, remark: e.target.value })} style={{ flexGrow: 1 }} />
               <Button variant="outline" size="sm" onClick={draftClassTeacherComment}>Draft</Button>
             </div>
-          </Field>
-          {role !== "TEACHER" && <Field
+          </Field>}
+          {(role !== "TEACHER" || isHeadTeacher) && <Field
             label={`${detailsTarget.principalDesignation || "Principal"}'s Comment`}
             hint={detailsTarget.principalName ? `Signed by ${detailsTarget.principalName}.` : "Set a designation and signature on an admin's Profile page to have their name attached."}
           >

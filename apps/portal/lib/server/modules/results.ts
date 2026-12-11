@@ -3,7 +3,7 @@ import { scoreMaximums } from "@duga/core";
 import { collateReportCards, resolveResultsAccess, logAudit, dispatchToMany, getDefaultGradingScale, computeDaysSchoolOpened } from "@duga/core/server";
 import { getResultConfig, computeScoreTotals, type ResultComponent } from "@duga/core/server";
 import type { Module } from ".";
-import { can, str, num, studentScope, resolveSection, schoolSections } from "../helpers";
+import { can, str, num, studentScope, resolveSection, schoolSections, sectionsOfTeacher } from "../helpers";
 import { assessmentWindowOpen } from "./calendar";
 
 // Grade-point average for a card, derived from the school's grading scale.
@@ -173,12 +173,25 @@ export const resultsModule: Module = {
     // card. Subject score entry lives in My Subjects.
     if (role === "TEACHER") {
       const teacher = ctx.session.user.teacher!;
-      const [reportCards, terms] = await Promise.all([prisma.reportCard.findMany({
-        where: { schoolId, classGroup: { formTeacherId: teacher.id, ...(section ? { level: { section } } : {}) } },
+      const isHeadTeacher = /head\s*teacher|head\s*of\s*school|principal/i.test(teacher.designation ?? "");
+      const [formClasses, headTeacherSections, terms] = await Promise.all([
+        prisma.classGroup.findMany({ where: { schoolId, formTeacherId: teacher.id, ...(section ? { level: { section } } : {}) }, select: { id: true } }),
+        isHeadTeacher ? sectionsOfTeacher(teacher.id) : Promise.resolve([]),
+        prisma.term.findMany({ where: { schoolId }, include: { session: true }, orderBy: [{ session: { createdAt: "desc" } }, { termNumber: "asc" }] }),
+      ]);
+      const headClasses = isHeadTeacher
+        ? await prisma.classGroup.findMany({
+            where: { schoolId, ...(section ? { level: { section } } : headTeacherSections.length ? { level: { section: { in: headTeacherSections } } } : {}) },
+            select: { id: true },
+          })
+        : [];
+      const visibleClassGroupIds = [...new Set([...formClasses, ...headClasses].map((group) => group.id))];
+      const reportCards = visibleClassGroupIds.length ? await prisma.reportCard.findMany({
+        where: { schoolId, classGroupId: { in: visibleClassGroupIds } },
         include: { term: { include: { session: true } }, student: { select: { id: true, photoUrl: true, admissionNumber: true, gender: true, user: { select: { firstName: true, lastName: true } } } }, classGroup: { include: { level: true } }, items: { include: { subject: true }, orderBy: { position: "asc" } } },
         orderBy: [{ term: { startDate: "desc" } }, { student: { user: { lastName: "asc" } } }],
         take: 500,
-      }), prisma.term.findMany({ where: { schoolId }, include: { session: true }, orderBy: [{ session: { createdAt: "desc" } }, { termNumber: "asc" }] })]);
+      }) : [];
       const activeTermId = (terms.find((t) => t.status === "ACTIVE") ?? terms[0])?.id;
       const [{ school, reportCardConfig }, signatories] = await Promise.all([
         schoolAndReportCardConfig(schoolId, section),
@@ -216,7 +229,7 @@ export const resultsModule: Module = {
           gpa: gpaOf(rc.items),
         };
       });
-      return { role, reportCards: applySignatories(cardsWithCurrentAttendance, signatories), terms, activeTermId, school, reportCardConfig, config, gradingScale };
+      return { role, reportCards: applySignatories(cardsWithCurrentAttendance.map((rc) => ({ ...rc, isFormTeacher: formClasses.some((group) => group.id === rc.classGroupId) })), signatories), terms, activeTermId, school, reportCardConfig, config, gradingScale, isHeadTeacher };
     }
 
     if (role === "STUDENT" || role === "PARENT") {
@@ -336,9 +349,14 @@ export const resultsModule: Module = {
       const teacherId = ctx.session.user.teacher?.id;
       if (!teacherId) throw new Error("Teacher profile not found");
       const isClassTeacher = rc.classGroup?.formTeacherId === teacherId;
+      const teacherProfile = ctx.session.user.teacher;
+      const hasHeadTeacherDesignation = /head\s*teacher|head\s*of\s*school|principal/i.test(teacherProfile?.designation ?? "");
+      const headTeacherSections = hasHeadTeacherDesignation ? await sectionsOfTeacher(teacherId) : [];
+      const isHeadTeacherForClass = hasHeadTeacherDesignation && Boolean(rc.classGroup) &&
+        (!headTeacherSections.length || headTeacherSections.some((name) => name.toLowerCase() === rc.classGroup!.level.section.toLowerCase()));
       // A subject teacher may inspect only the item for their own class-subject;
       // the class teacher may inspect the complete card for their class.
-      if (!isClassTeacher) {
+      if (!isClassTeacher && !isHeadTeacherForClass) {
         const ownItems = await prisma.reportCardItem.findMany({
           where: { reportCardId: rc.id, classSubject: { teacherId } },
           include: { subject: true },
@@ -364,15 +382,25 @@ export const resultsModule: Module = {
       if (!card) throw new Error("Report card not found");
       const role = ctx.session.user.role;
       let isClassTeacher = false;
+      let isHeadTeacher = false;
       if (role === "TEACHER") {
         const teacherId = ctx.session.user.teacher?.id;
         const classGroup = card.classGroupId && await prisma.classGroup.findFirst({ where: { id: card.classGroupId, formTeacherId: teacherId }, select: { id: true } });
-        if (!classGroup) {
-          const err = new Error("Only the class teacher can add overall report-card comments") as Error & { status?: number };
+        isClassTeacher = Boolean(classGroup);
+        const teacher = ctx.session.user.teacher;
+        const headTeacherRole = /head\s*teacher|head\s*of\s*school|principal/i.test(teacher?.designation ?? "");
+        if (headTeacherRole && card.classGroupId) {
+          const [classInfo, sections] = await Promise.all([
+            prisma.classGroup.findFirst({ where: { id: card.classGroupId }, select: { level: { select: { section: true } } } }),
+            teacher ? sectionsOfTeacher(teacher.id) : Promise.resolve([]),
+          ]);
+          isHeadTeacher = Boolean(classInfo && (!sections.length || sections.some((name) => name.toLowerCase() === classInfo.level.section.toLowerCase())));
+        }
+        if (!isClassTeacher && !isHeadTeacher) {
+          const err = new Error("Only the class teacher or designated Head Teacher can update this report card") as Error & { status?: number };
           err.status = 403;
           throw err;
         }
-        isClassTeacher = true;
       } else {
         can(ctx, "results:publish");
       }
@@ -390,13 +418,15 @@ export const resultsModule: Module = {
       const updated = await prisma.reportCard.update({
         where: { id: card.id },
         data: {
-          psychomotor,
-          coCurricular,
-          attendanceRemark: str(ctx.body.attendanceRemark),
-          remark: str(ctx.body.remark),
-          ...(attendanceValue !== undefined ? { daysPresent: attendanceValue, daysPresentOverride: attendanceValue } : {}),
-          ...(clearAttendanceOverride ? { daysPresent: null, daysPresentOverride: null } : {}),
-          ...(!isClassTeacher ? { principalComment: str(ctx.body.principalComment) } : {}),
+          ...(role !== "TEACHER" || isClassTeacher ? {
+            psychomotor,
+            coCurricular,
+            attendanceRemark: str(ctx.body.attendanceRemark),
+            remark: str(ctx.body.remark),
+            ...(attendanceValue !== undefined ? { daysPresent: attendanceValue, daysPresentOverride: attendanceValue } : {}),
+            ...(clearAttendanceOverride ? { daysPresent: null, daysPresentOverride: null } : {}),
+          } : {}),
+          ...(!isClassTeacher && role === "TEACHER" && !isHeadTeacher ? {} : { principalComment: str(ctx.body.principalComment) }),
           // These are auto-computed at collation time but stay editable so an
           // admin can correct them (e.g. a manual fee waiver, a corrected DOB).
           ...(!isClassTeacher ? {
