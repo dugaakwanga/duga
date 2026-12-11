@@ -79,6 +79,7 @@ interface ReportCard {
   studentAge?: number | null;
   schoolDaysOpened?: number | null;
   daysPresent?: number | null;
+  daysPresentOverride?: number | null;
   daysRecorded?: number | null;
   feesOwed?: number | string | null;
   nextTermFees?: number | string | null;
@@ -207,7 +208,8 @@ export default function ResultsPage() {
     feesOwed: string;
     nextTermFees: string;
     feesPayableBy: string;
-  }>({ psychomotor: {}, coCurricular: {}, remark: "", principalComment: "", feesOwed: "", nextTermFees: "", feesPayableBy: "" });
+    daysPresent: string;
+  }>({ psychomotor: {}, coCurricular: {}, remark: "", principalComment: "", feesOwed: "", nextTermFees: "", feesPayableBy: "", daysPresent: "" });
   const [detailsSaving, setDetailsSaving] = useState(false);
 
   // Admin: mark all draft report cards ready (flag to show publish buttons)
@@ -225,6 +227,10 @@ export default function ResultsPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [viewTarget, setViewTarget] = useState<ReportCard | null>(null);
+  const [reportPreviewUrl, setReportPreviewUrl] = useState<string | null>(null);
+  const [reportPreviewing, setReportPreviewing] = useState(false);
+  useEffect(() => () => { if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl); }, [reportPreviewUrl]);
 
   const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "pending" | "saving" | "saved" | "error">("idle");
   const [scoreError, setScoreError] = useState<string | null>(null);
@@ -319,6 +325,39 @@ export default function ResultsPage() {
     }
   }
 
+  async function viewParentResult(rc: ReportCard) {
+    if (!school || !reportCardConfig) return alert("Report card settings are still loading — try again in a moment.");
+    setViewTarget(rc);
+    setReportPreviewing(true);
+    try {
+      const effectiveConfig = reportCardConfig.sectionLabel
+        ? reportCardConfig
+        : { ...reportCardConfig, sectionLabel: rc.classGroup ? `${rc.classGroup.level.section} Section`.toUpperCase() : null };
+      const url = await renderReportCardPreviewUrl(school, effectiveConfig, {
+        student: { ...rc.student.user, admissionNumber: rc.student.admissionNumber, photoUrl: rc.student.photoUrl, gender: rc.student.gender },
+        className: rc.classGroup ? `${rc.classGroup.level.name} ${rc.classGroup.name}` : null,
+        term: rc.term, sessionName: rc.term?.session?.name ?? null, average: rc.average,
+        position: rc.position, classSize: rc.classSize ?? null, gpa: rc.gpa ?? null,
+        items: rc.items ? rc.items.map((i) => ({ ...i, remark: i.remark ?? null, position: i.position ?? null })) : null,
+        psychomotor: rc.psychomotor ?? null, coCurricular: rc.coCurricular ?? null,
+        attendanceRemark: rc.attendanceRemark ?? null, studentAge: rc.studentAge ?? null,
+        schoolDaysOpened: rc.schoolDaysOpened ?? null, daysPresent: rc.daysPresent ?? null,
+        daysRecorded: rc.daysRecorded ?? null,
+        feesOwed: rc.feesOwed != null ? Number(rc.feesOwed) : null,
+        nextTermFees: rc.nextTermFees != null ? Number(rc.nextTermFees) : null,
+        feesPayableBy: rc.feesPayableBy ?? null, remark: rc.remark ?? null,
+        formMasterName: rc.formMasterName ?? null, formMasterSignatureUrl: rc.formMasterSignatureUrl ?? null,
+        principalComment: rc.principalComment ?? null, principalName: rc.principalName ?? null,
+        principalDesignation: rc.principalDesignation ?? null, principalSignatureUrl: rc.principalSignatureUrl ?? null,
+      }, config?.components, gradingScale.length ? gradingScale : undefined);
+      if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl);
+      setReportPreviewUrl(url);
+    } catch (e) {
+      setViewTarget(null);
+      alert((e as Error).message);
+    } finally { setReportPreviewing(false); }
+  }
+
   function closePreview() {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
@@ -398,6 +437,7 @@ export default function ResultsPage() {
       feesOwed: rc.feesOwed !== undefined && rc.feesOwed !== null ? String(rc.feesOwed) : "",
       nextTermFees: rc.nextTermFees !== undefined && rc.nextTermFees !== null ? String(rc.nextTermFees) : "",
       feesPayableBy: rc.feesPayableBy ? rc.feesPayableBy.slice(0, 10) : "",
+      daysPresent: rc.daysPresentOverride !== undefined && rc.daysPresentOverride !== null ? String(rc.daysPresentOverride) : "",
     };
   }
 
@@ -406,27 +446,41 @@ export default function ResultsPage() {
     setDetailsTarget(rc);
   }
 
-  async function saveDetails() {
-    if (!detailsTarget) return;
+  async function saveDetails(): Promise<boolean> {
+    if (!detailsTarget) return false;
     setDetailsSaving(true);
     try {
       const body = {
         psychomotor: detailsForm.psychomotor,
         coCurricular: detailsForm.coCurricular,
         remark: detailsForm.remark,
-        principalComment: detailsForm.principalComment,
-        feesOwed: detailsForm.feesOwed === "" ? undefined : Number(detailsForm.feesOwed),
-        nextTermFees: detailsForm.nextTermFees === "" ? undefined : Number(detailsForm.nextTermFees),
-        feesPayableBy: detailsForm.feesPayableBy || undefined,
+        daysPresent: detailsForm.daysPresent === "" ? (detailsTarget.daysPresentOverride != null ? null : undefined) : Number(detailsForm.daysPresent),
+        ...(role === "TEACHER" ? {} : {
+          principalComment: detailsForm.principalComment,
+          feesOwed: detailsForm.feesOwed === "" ? undefined : Number(detailsForm.feesOwed),
+          nextTermFees: detailsForm.nextTermFees === "" ? undefined : Number(detailsForm.nextTermFees),
+          feesPayableBy: detailsForm.feesPayableBy || undefined,
+        }),
       };
       await api(`results/${detailsTarget.id}/updateDetails`, { method: "POST", body });
-      setCards((old) => old.map((card) => (card.id === detailsTarget.id ? { ...card, ...body } : card)));
+      setCards((old) => old.map((card) => (card.id === detailsTarget.id ? { ...card, ...body, ...(body.daysPresent !== undefined ? { daysPresentOverride: body.daysPresent } : {}) } : card)));
       setDetailsTarget(null);
+      return true;
     } catch (e) {
       alert((e as Error).message);
+      return false;
     } finally {
       setDetailsSaving(false);
     }
+  }
+
+  async function saveAndSubmitDetails() {
+    const target = detailsTarget;
+    if (!target || !(await saveDetails())) return;
+    try {
+      await api(`results/${target.id}/submitToAdmin`, { method: "POST" });
+      setCards((old) => old.map((card) => card.id === target.id ? { ...card, teacherSubmittedAt: new Date().toISOString() } : card));
+    } catch (e) { alert((e as Error).message); }
   }
 
   async function draftRemark(rc: ReportCard) {
@@ -434,6 +488,7 @@ export default function ResultsPage() {
       const d = await api<{ reply: string }>("ai/remark", {
         method: "POST",
         body: {
+          reportCardId: rc.id,
           studentName: `${rc.student.user.firstName} ${rc.student.user.lastName}`,
           className: rc.classGroup ? `${rc.classGroup.level.name} ${rc.classGroup.name}` : undefined,
           average: rc.average != null ? String(Number(rc.average).toFixed(1)) : undefined,
@@ -458,6 +513,7 @@ export default function ResultsPage() {
       const d = await api<{ reply: string }>("ai/remark", {
         method: "POST",
         body: {
+          reportCardId: detailsTarget.id,
           studentName: `${detailsTarget.student.user.firstName} ${detailsTarget.student.user.lastName}`,
           className: detailsTarget.classGroup ? `${detailsTarget.classGroup.level.name} ${detailsTarget.classGroup.name}` : undefined,
           average: detailsTarget.average != null ? String(Number(detailsTarget.average).toFixed(1)) : undefined,
@@ -476,6 +532,7 @@ export default function ResultsPage() {
       const d = await api<{ reply: string }>("ai/remark", {
         method: "POST",
         body: {
+          reportCardId: detailsTarget.id,
           studentName: `${detailsTarget.student.user.firstName} ${detailsTarget.student.user.lastName}`,
           className: detailsTarget.classGroup ? `${detailsTarget.classGroup.level.name} ${detailsTarget.classGroup.name}` : undefined,
           average: detailsTarget.average != null ? String(Number(detailsTarget.average).toFixed(1)) : undefined,
@@ -514,8 +571,6 @@ export default function ResultsPage() {
         setSchool(d.school ?? null);
         setReportCardConfig(d.reportCardConfig ?? null);
         setGradingScale(d.gradingScale ?? []);
-        const focus = new URLSearchParams(window.location.search).get("classSubject");
-        if (focus && d.role === "TEACHER" && d.activeTermId) openSheet(focus, d.activeTermId);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -810,7 +865,9 @@ export default function ResultsPage() {
             ? "Your children's published term report cards."
             : role === "STUDENT"
               ? "Your published term report cards."
-              : "Educators enter subject scores. Administrators review and lock assessments, then publish report cards."
+              : role === "TEACHER"
+                ? "Review each child’s parent-facing result, add class-teacher comments and assessments, then save or submit it to the school."
+                : "Administrators review and publish report cards. Subject teachers enter scores from My Subjects."
         }
         actions={
           role === "ADMIN" || role === "OWNER" ? (
@@ -829,18 +886,12 @@ export default function ResultsPage() {
       {error && <Alert tone="danger">{error}</Alert>}
 
       {/* Staff can open score sheets from their teaching assignments or the submissions overview. */}
-      {(role === "TEACHER" || role === "ADMIN" || role === "OWNER") && sheet && (
+      {(role === "ADMIN" || role === "OWNER") && sheet && (
         <Card
           className="results-entry-card"
           title={`${sheet.classSubject.subject} — ${sheet.classSubject.class} · ${terms.find((term) => term.id === sheet.termId)?.name ?? "Selected term"}`}
           actions={
             <div className="results-entry-actions">
-              {role === "TEACHER" && (
-                <>
-
-                  <Badge tone={sheet.submitted ? "success" : "neutral"}>{sheet.submitted ? "Locked by admin" : sheet.windowOpen ? "Open for entry" : "Entry window closed"}</Badge>
-                </>
-              )}
               {(role === "ADMIN" || role === "OWNER") && (
                 sheet.submitted ? (
                   <Badge tone="success">Fully locked</Badge>
@@ -953,6 +1004,7 @@ export default function ResultsPage() {
                           <td key={c.name}>
                             <input
                               type="number"
+                              step="any"
                               min={0}
                               max={c.max}
                               disabled={workbookBusy || saving || !sheet.windowOpen || sheet.lockedComponents.includes(c.name) || !sheet.canEdit || r.blocked}
@@ -970,70 +1022,11 @@ export default function ResultsPage() {
                 </tbody>
               </table>
               <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--duga-muted)" }}>
-                Marks are added directly. CA is out of {sheet.config.caCap} and exam is out of {sheet.config.examCap}. {role === "TEACHER" ? "An admin locks each component when it's ready — you can keep entering scores into any component until then." : "Lock a component independently, or reopen one you've already locked — the rest stay untouched either way."}
+                Marks are added directly. CA is out of {sheet.config.caCap} and exam is out of {sheet.config.examCap}. Lock a component independently, or reopen one you've already locked — the rest stay untouched either way.
               </div>
             </div>
           )}
         </Card>
-      )}
-
-      {/* Teacher subjects + term */}
-      {role === "TEACHER" && (
-        <div style={{ marginBottom: 20 }}>
-          <Field label="Active term" hint="Entered scores are recorded against this term.">
-            <Select value={activeTermId} disabled={workbookBusy || saving || sheetLoading} onChange={(e) => void closeSheet(e.target.value)}>
-              {terms.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} · {t.session.name}{t.status === "ACTIVE" ? " (active)" : ""}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-      )}
-
-      {role === "TEACHER" && (
-        <div style={{ display: "grid", gap: 20, marginBottom: 24 }}>
-          {Array.from(new Map(classSubjects.map((cs) => [cs.classGroup.id, cs.classGroup])).entries()).map(([classId, cls]) => (
-            <section key={classId} className="classes-section">
-              <h2 style={{ fontSize: 16, margin: "0 0 10px", color: "var(--duga-primary-ink)" }}>
-                {cls.level.name} {cls.name}
-              </h2>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(min(100%, 300px), 1fr))", gap: 16 }}>
-                {classSubjects.filter((cs) => cs.classGroup.id === classId).map((cs) => {
-                  const status = submissions[cs.id] ?? { entered: 0, submitted: 0, total: cs.classGroup.students.length, allSubmitted: false };
-                  const pct = status.total > 0 ? Math.round((status.entered / status.total) * 100) : 0;
-                  const remaining = Math.max(0, status.total - status.entered);
-                  const tone = status.allSubmitted ? "success" : pct >= 80 ? "success" : pct >= 40 ? "warning" : "danger";
-                  return (
-                    <Card key={cs.id} title={cs.subject.name}>
-                      <div style={{ fontSize: 13, color: "var(--duga-muted)", marginBottom: 12 }}>
-                        {cs.classGroup.level.name} {cs.classGroup.name} · {cs.classGroup.students.length} students
-                      </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                        <Badge tone={tone}>{status.allSubmitted ? "Submitted" : `${pct}% entered`}</Badge>
-                      </div>
-                      <div style={{ marginBottom: 8 }}>
-                        <ProgressBar pct={pct} tone={tone} />
-                      </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12.5, marginBottom: 14 }}>
-                        <span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--duga-muted)" }}>
-                          <Icon name="check" size={13} /> {status.entered} of {status.total} entered
-                        </span>
-                        {remaining > 0 && (
-                          <span style={{ color: "var(--duga-danger)", fontWeight: 600 }}>{remaining} remaining</span>
-                        )}
-                      </div>
-                      <Button variant="outline" size="sm" disabled={workbookBusy || saving || sheetLoading} onClick={() => openSheet(cs.id)}>
-                        <Icon name="assignment" size={14} /> {status.allSubmitted ? "View scores" : status.entered > 0 ? "Continue entering scores" : "Enter scores"}
-                      </Button>
-                    </Card>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </div>
       )}
 
       {/* Admin submissions overview — grouped by class rather than one long
@@ -1160,7 +1153,7 @@ export default function ResultsPage() {
           ))
         )
       ) : cards.length === 0 ? (
-        <EmptyState title="No report cards published yet" hint="Teachers enter and submit subject scores; then use the Publish button per student once the class is ready." />
+        <EmptyState title={role === "TEACHER" ? "No class results to review yet" : "No report cards published yet"} hint={role === "TEACHER" ? "Ask the school admin to collate results for your class. Once available, review each child's parent-facing result, add comments, and submit it here." : "Enter and submit subject scores, then publish each student's report card when the class is ready."} />
       ) : (
         <Card>
           <div style={{ display: "grid", gridTemplateColumns: "minmax(180px,1fr) minmax(180px,1fr)", gap: 10, alignItems: "end", marginBottom: 12 }}>
@@ -1207,11 +1200,15 @@ export default function ResultsPage() {
                         </td>
                         <td>
                           <div style={{ display: "flex", gap: 6 }}>
-                            <Button size="sm" variant="outline" loading={downloadingId === rc.id} onClick={() => downloadPdf(rc)}>PDF</Button>
+                            {role === "TEACHER" ? (
+                              <Button size="sm" variant="outline" loading={reportPreviewing && viewTarget?.id === rc.id} onClick={() => void viewParentResult(rc)}>View parent result</Button>
+                            ) : (
+                              <Button size="sm" variant="outline" loading={downloadingId === rc.id} onClick={() => downloadPdf(rc)}>PDF</Button>
+                            )}
                             {!rc.isPublished && (role === "ADMIN" || role === "OWNER") && rc.termId && (
                               <Button size="sm" variant="accent" onClick={() => publishStudent(rc)}>Publish</Button>
                             )}
-                            {(role === "TEACHER" || role === "ADMIN" || role === "OWNER") && <Button size="sm" variant="ghost" onClick={() => openDetails(rc)}>Comments &amp; fees</Button>}
+                            {(role === "TEACHER" || role === "ADMIN" || role === "OWNER") && <Button size="sm" variant="ghost" onClick={() => openDetails(rc)}>{role === "TEACHER" ? "Edit result details" : "Comments & fees"}</Button>}
                             {(role === "TEACHER" || role === "ADMIN" || role === "OWNER") && <Button size="sm" variant="outline" onClick={() => draftRemark(rc)}>Draft remark</Button>}
                           </div>
                         </td>
@@ -1337,12 +1334,14 @@ export default function ResultsPage() {
         <Modal
           open
           onClose={() => setDetailsTarget(null)}
-          title={`Comments & fees — ${detailsTarget.student.user.firstName} ${detailsTarget.student.user.lastName}`}
+          title={`${role === "TEACHER" ? "Complete result" : "Comments & fees"} — ${detailsTarget.student.user.firstName} ${detailsTarget.student.user.lastName}`}
           wide
           footer={
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <Button variant="ghost" onClick={() => setDetailsTarget(null)}>Cancel</Button>
-              <Button onClick={saveDetails} loading={detailsSaving}>Save</Button>
+              {role === "TEACHER" && <Button variant="outline" onClick={() => void viewParentResult(detailsTarget)} loading={reportPreviewing}>View parent result</Button>}
+              <Button onClick={() => void saveDetails()} loading={detailsSaving}>Save</Button>
+              {role === "TEACHER" && <Button variant="accent" onClick={() => void saveAndSubmitDetails()} loading={detailsSaving}>Save &amp; submit</Button>}
             </div>
           }
         >
@@ -1380,6 +1379,19 @@ export default function ResultsPage() {
               ))}
             </div>
           </Field>
+          {role === "TEACHER" && (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
+                <Field label="Times school opened" hint="Calculated from term dates, school days and calendar closures.">
+                  <Input type="number" value={detailsTarget.schoolDaysOpened ?? ""} disabled />
+                </Field>
+                <Field label="Times attended" hint={`Auto-counted as ${detailsTarget.daysPresent ?? 0}. Enter a correction only if needed; clear it to return to automatic attendance.`}>
+                  <Input type="number" min={0} step={1} placeholder={String(detailsTarget.daysPresent ?? 0)} value={detailsForm.daysPresent} onChange={(e) => setDetailsForm({ ...detailsForm, daysPresent: e.target.value })} />
+                </Field>
+              </div>
+              <Alert tone="info">Next term resumption: {detailsTarget.feesPayableBy ? new Date(detailsTarget.feesPayableBy).toLocaleDateString() : "Set the next term start date in Settings → Terms."}</Alert>
+            </>
+          )}
           <Field
             label="Class Teacher's Comment"
             hint={detailsTarget.formMasterName ? `Signed by ${detailsTarget.formMasterName} (this class's form teacher).` : "Assign a form teacher to this class to have their name and signature attached."}
@@ -1389,7 +1401,7 @@ export default function ResultsPage() {
               <Button variant="outline" size="sm" onClick={draftClassTeacherComment}>Draft</Button>
             </div>
           </Field>
-          <Field
+          {role !== "TEACHER" && <Field
             label={`${detailsTarget.principalDesignation || "Principal"}'s Comment`}
             hint={detailsTarget.principalName ? `Signed by ${detailsTarget.principalName}.` : "Set a designation and signature on an admin's Profile page to have their name attached."}
           >
@@ -1397,8 +1409,8 @@ export default function ResultsPage() {
               <Textarea rows={2} value={detailsForm.principalComment} onChange={(e) => setDetailsForm({ ...detailsForm, principalComment: e.target.value })} style={{ flexGrow: 1 }} />
               <Button variant="outline" size="sm" onClick={draftPrincipalComment}>Draft</Button>
             </div>
-          </Field>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
+          </Field>}
+          {role !== "TEACHER" && <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 10 }}>
             <Field label="Fees owed (₦)" hint="Auto-computed from this term's invoice; override if needed.">
               <Input type="number" min={0} value={detailsForm.feesOwed} onChange={(e) => setDetailsForm({ ...detailsForm, feesOwed: e.target.value })} />
             </Field>
@@ -1408,7 +1420,12 @@ export default function ResultsPage() {
             <Field label="Payable on or before">
               <Input type="date" value={detailsForm.feesPayableBy} onChange={(e) => setDetailsForm({ ...detailsForm, feesPayableBy: e.target.value })} />
             </Field>
-          </div>
+          </div>}
+        </Modal>
+      )}
+      {viewTarget && (
+        <Modal open onClose={() => { setViewTarget(null); if (reportPreviewUrl) URL.revokeObjectURL(reportPreviewUrl); setReportPreviewUrl(null); }} title={`Parent-facing result — ${viewTarget.student.user.firstName} ${viewTarget.student.user.lastName}`} wide maxWidth={1000}>
+          {reportPreviewing ? <Spinner size={24} /> : reportPreviewUrl ? <iframe src={`${reportPreviewUrl}#toolbar=0&navpanes=0`} title="Parent-facing report card" style={{ width: "100%", height: "75vh", border: "1px solid var(--duga-border)", borderRadius: 8 }} /> : <Alert tone="warning">Result preview is not available.</Alert>}
         </Modal>
       )}
     </div>

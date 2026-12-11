@@ -1,6 +1,6 @@
 import { prisma } from "@duga/core/server";
 import { scoreMaximums } from "@duga/core";
-import { collateReportCards, resolveResultsAccess, logAudit, dispatchToMany, getDefaultGradingScale } from "@duga/core/server";
+import { collateReportCards, resolveResultsAccess, logAudit, dispatchToMany, getDefaultGradingScale, computeDaysSchoolOpened } from "@duga/core/server";
 import { getResultConfig, computeScoreTotals, type ResultComponent } from "@duga/core/server";
 import type { Module } from ".";
 import { can, str, num, studentScope, resolveSection, schoolSections } from "../helpers";
@@ -169,22 +169,54 @@ export const resultsModule: Module = {
     // Grade" box (min-max -> remark), so the client never hardcodes it.
     const gradingScale = await getDefaultGradingScale(schoolId, section);
 
-    // Entry grid for teachers: return class subjects with class students
+    // Class teachers use Results to review and finish each child's report
+    // card. Subject score entry lives in My Subjects.
     if (role === "TEACHER") {
       const teacher = ctx.session.user.teacher!;
-      const classSubjects = await prisma.classSubject.findMany({
-        where: { schoolId, OR: scoreTeachingAssignment(teacher.id), ...(section ? { classGroup: { level: { section } } } : {}) },
-        include: { subject: true, classGroup: { include: { level: true, students: { where: { status: "ACTIVE" }, include: { user: { select: { firstName: true, lastName: true, id: true } } } } } } },
+      const [reportCards, terms] = await Promise.all([prisma.reportCard.findMany({
+        where: { schoolId, classGroup: { formTeacherId: teacher.id, ...(section ? { level: { section } } : {}) } },
+        include: { term: { include: { session: true } }, student: { select: { id: true, photoUrl: true, admissionNumber: true, gender: true, user: { select: { firstName: true, lastName: true } } } }, classGroup: { include: { level: true } }, items: { include: { subject: true }, orderBy: { position: "asc" } } },
+        orderBy: [{ term: { startDate: "desc" } }, { student: { user: { lastName: "asc" } } }],
+        take: 500,
+      }), prisma.term.findMany({ where: { schoolId }, include: { session: true }, orderBy: [{ session: { createdAt: "desc" } }, { termNumber: "asc" }] })]);
+      const activeTermId = (terms.find((t) => t.status === "ACTIVE") ?? terms[0])?.id;
+      const [{ school, reportCardConfig }, signatories] = await Promise.all([
+        schoolAndReportCardConfig(schoolId, section),
+        resolveSignatories(schoolId, reportCards.map((rc) => rc.classGroupId)),
+      ]);
+      const classIds = [...new Set(reportCards.map((rc) => rc.classGroupId).filter((id): id is string => !!id))];
+      const termIds = [...new Set(reportCards.map((rc) => rc.termId))];
+      const [attendanceRows, openingCounts] = await Promise.all([
+        classIds.length && termIds.length ? prisma.studentAttendance.findMany({ where: { schoolId, classGroupId: { in: classIds }, termId: { in: termIds }, studentId: { in: reportCards.map((rc) => rc.studentId) } }, select: { studentId: true, classGroupId: true, termId: true, status: true, date: true } }) : Promise.resolve([]),
+        Promise.all([...new Set(reportCards.filter((rc) => rc.classGroupId).map((rc) => `${rc.classGroupId}:${rc.termId}`))].map(async (key) => {
+          const [classGroupId, termId] = key.split(":");
+          return [key, await computeDaysSchoolOpened(schoolId, termId!, classGroupId)] as const;
+        })),
+      ]);
+      const openings = new Map(openingCounts);
+      const attendanceByStudent = new Map<string, { recorded: number; present: number }>();
+      for (const row of attendanceRows) {
+        const key = `${row.classGroupId}:${row.termId}:${row.studentId}`;
+        const opening = openings.get(`${row.classGroupId}:${row.termId}`);
+        if (!opening?.dates.includes(row.date.toISOString().slice(0, 10))) continue;
+        const tally = attendanceByStudent.get(key) ?? { recorded: 0, present: 0 };
+        tally.recorded++;
+        if (row.status === "PRESENT" || row.status === "LATE") tally.present++;
+        attendanceByStudent.set(key, tally);
+      }
+      const cardsWithCurrentAttendance = reportCards.map((rc) => {
+        const key = `${rc.classGroupId}:${rc.termId}`;
+        const tally = attendanceByStudent.get(`${key}:${rc.studentId}`) ?? { recorded: 0, present: 0 };
+        const opening = openings.get(key);
+        return {
+          ...rc,
+          schoolDaysOpened: opening?.daysOpened ?? 0,
+          daysPresent: rc.daysPresentOverride ?? tally.present * (opening?.sessionsPerDay ?? 1),
+          daysRecorded: tally.recorded * (opening?.sessionsPerDay ?? 1),
+          gpa: gpaOf(rc.items),
+        };
       });
-      const terms = await prisma.term.findMany({ where: { schoolId }, include: { session: true }, orderBy: [{ session: { createdAt: "desc" } }, { termNumber: "asc" }] });
-      const activeTerm = terms.find((t) => t.status === "ACTIVE") ?? terms[0];
-      const submissions = await submissionSummary(schoolId, classSubjects, activeTerm?.id);
-      // Was missing entirely — a teacher's "Download PDF" / preview on this
-      // page silently failed (the client guards on `!school ||
-      // !reportCardConfig` before ever calling the PDF builder) because
-      // this branch never returned them, only the student/parent one did.
-      const { school, reportCardConfig } = await schoolAndReportCardConfig(schoolId, section);
-      return { role, classSubjects, terms, config, submissions, activeTermId: activeTerm?.id, school, reportCardConfig, gradingScale };
+      return { role, reportCards: applySignatories(cardsWithCurrentAttendance, signatories), terms, activeTermId, school, reportCardConfig, config, gradingScale };
     }
 
     if (role === "STUDENT" || role === "PARENT") {
@@ -331,6 +363,7 @@ export const resultsModule: Module = {
       const card = await prisma.reportCard.findFirst({ where: { id: ctx.id, schoolId: ctx.session.user.schoolId } });
       if (!card) throw new Error("Report card not found");
       const role = ctx.session.user.role;
+      let isClassTeacher = false;
       if (role === "TEACHER") {
         const teacherId = ctx.session.user.teacher?.id;
         const classGroup = card.classGroupId && await prisma.classGroup.findFirst({ where: { id: card.classGroupId, formTeacherId: teacherId }, select: { id: true } });
@@ -339,6 +372,7 @@ export const resultsModule: Module = {
           err.status = 403;
           throw err;
         }
+        isClassTeacher = true;
       } else {
         can(ctx, "results:publish");
       }
@@ -346,6 +380,13 @@ export const resultsModule: Module = {
       // -> single-letter grade (A-E), e.g. { "Neatness": "A" }.
       const psychomotor = ctx.body.psychomotor && typeof ctx.body.psychomotor === "object" ? ctx.body.psychomotor : undefined;
       const coCurricular = ctx.body.coCurricular && typeof ctx.body.coCurricular === "object" ? ctx.body.coCurricular : undefined;
+      const clearAttendanceOverride = ctx.body.daysPresent === null;
+      const attendanceValue = ctx.body.daysPresent === undefined || clearAttendanceOverride ? undefined : num(ctx.body.daysPresent);
+      if (attendanceValue !== undefined && (!Number.isInteger(attendanceValue) || attendanceValue < 0)) throw new Error("Attendance must be a non-negative whole number");
+      if (attendanceValue !== undefined) {
+        const opened = await computeDaysSchoolOpened(ctx.session.user.schoolId, card.termId, card.classGroupId ?? undefined);
+        if (attendanceValue > opened.daysOpened) throw new Error("Times attended cannot exceed the times school opened");
+      }
       const updated = await prisma.reportCard.update({
         where: { id: card.id },
         data: {
@@ -353,12 +394,16 @@ export const resultsModule: Module = {
           coCurricular,
           attendanceRemark: str(ctx.body.attendanceRemark),
           remark: str(ctx.body.remark),
-          principalComment: str(ctx.body.principalComment),
+          ...(attendanceValue !== undefined ? { daysPresent: attendanceValue, daysPresentOverride: attendanceValue } : {}),
+          ...(clearAttendanceOverride ? { daysPresent: null, daysPresentOverride: null } : {}),
+          ...(!isClassTeacher ? { principalComment: str(ctx.body.principalComment) } : {}),
           // These are auto-computed at collation time but stay editable so an
           // admin can correct them (e.g. a manual fee waiver, a corrected DOB).
-          feesOwed: num(ctx.body.feesOwed),
-          nextTermFees: num(ctx.body.nextTermFees),
-          feesPayableBy: str(ctx.body.feesPayableBy) ? new Date(String(ctx.body.feesPayableBy)) : undefined,
+          ...(!isClassTeacher ? {
+            feesOwed: num(ctx.body.feesOwed),
+            nextTermFees: num(ctx.body.nextTermFees),
+            feesPayableBy: str(ctx.body.feesPayableBy) ? new Date(String(ctx.body.feesPayableBy)) : undefined,
+          } : {}),
         },
       });
       await logAudit({ schoolId: ctx.session.user.schoolId, userId: ctx.session.user.id, action: "results.detailsUpdated", entityType: "ReportCard", entityId: card.id });

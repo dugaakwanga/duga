@@ -4,7 +4,7 @@ import { can, str, num } from "../helpers";
 import { generateSmartTimetable } from "./timetable";
 import { findSchemeChunks } from "./scheme";
 import { findTextbookChunks } from "./textbooks";
-import { checkRateLimit } from "@duga/core/server";
+import { checkRateLimit, getDefaultGradingScale, prisma } from "@duga/core/server";
 import { hasPermission, type Role } from "@duga/core";
 import type { Ctx } from "@/app/api/v1/[...path]/route";
 import { uploadPublicFile } from "@/lib/server/storage";
@@ -267,6 +267,39 @@ interface ChatTurn {
   content: string;
 }
 
+function gradeKeyComment(name: string, gradeRemark: string | undefined, totals: number[], voice: "teacher" | "principal"): string {
+  const student = name.trim() || "The student";
+  const key = gradeRemark?.trim().replace(/\s+/g, " ").toLowerCase() ?? "";
+  const valid = totals.filter(Number.isFinite);
+  const developing = valid.filter((score) => score < 50).length;
+  const pattern = valid.length > 1
+    ? "There is room to build more consistency across the subjects"
+    : "Regular practice will help strengthen this progress";
+  if (/excellent|outstanding/i.test(key)) {
+    return voice === "principal"
+      ? "An outstanding result; keep it up."
+      : `${student} has achieved an outstanding performance this term. ${pattern}; keep it up and continue approaching new learning with confidence.`;
+  }
+  if (/very good/i.test(key)) {
+    return voice === "principal"
+      ? "A very good result; keep up the good work."
+      : `${student} has had a very good term and is showing a strong grasp of the work. ${pattern}; continued effort will help this progress grow even further.`;
+  }
+  if (/\bgood\b|credit/i.test(key)) {
+    return voice === "principal"
+      ? "A good result; keep working hard to improve further."
+      : `${student} has made pleasing progress and is developing a sound understanding of the work. Regular practice and asking questions when unsure will help build greater confidence.`;
+  }
+  if (/fair|pass/i.test(key) || (valid.length > 0 && developing >= valid.length / 2)) {
+    return voice === "principal"
+      ? `${student} can make stronger progress with steady effort next term.`
+      : `${student} is continuing to develop and can make stronger progress with regular practice. Encouragement, careful revision, and asking for help when needed will build confidence next term.`;
+  }
+  return voice === "principal"
+    ? `${student} can make stronger progress with steady effort next term.`
+    : `${student} is making progress and showing a growing understanding of the work. With steady effort and regular practice, even greater progress is within reach.`;
+}
+
 // Takes either a single prompt string (the common case — remark/draft are
 // one-shot) or a real list of prior turns. Passing history as actual
 // role-tagged messages — rather than flattening it into one block of text —
@@ -489,13 +522,68 @@ export const aiModule: Module = {
     remark: async (ctx) => {
       can(ctx, "ai:use");
       assertAiRateLimit(ctx);
-      const student = str(ctx.body.studentName) ?? "the student";
+      const reportCardId = str(ctx.body.reportCardId);
+      const voice = str(ctx.body.voice) === "principal" ? "principal" : "teacher";
+      let student = str(ctx.body.studentName) ?? "the student";
       const subject = str(ctx.body.subject);
-      const average = str(ctx.body.average);
-      const grade = str(ctx.body.grade);
+      let average = str(ctx.body.average);
+      let grade = str(ctx.body.grade);
       const classInfo = str(ctx.body.className);
       const focus = str(ctx.body.focus); // optional area to improve/mention
-      const voice = str(ctx.body.voice) === "principal" ? "principal" : "teacher";
+
+      if (reportCardId) {
+        const card = await prisma.reportCard.findFirst({
+          where: { id: reportCardId, schoolId: ctx.session.user.schoolId },
+          include: {
+            student: { include: { user: { select: { firstName: true, lastName: true } } } },
+            classGroup: { include: { level: { select: { name: true, section: true } } } },
+            items: { include: { subject: { select: { name: true } }, classSubject: { select: { teacherId: true } } }, orderBy: { position: "asc" } },
+          },
+        });
+        if (!card) throw new Error("Report card not found");
+        student = `${card.student.user.firstName} ${card.student.user.lastName}`.trim() || "the student";
+        if (ctx.session.user.role === "TEACHER") {
+          const teacherId = ctx.session.user.teacher?.id;
+          if (!teacherId) throw new Error("Teacher profile not found");
+          const ownClass = card.classGroupId
+            ? await prisma.classGroup.findFirst({ where: { id: card.classGroupId, formTeacherId: teacherId }, select: { id: true } })
+            : null;
+          if (!ownClass) {
+            const err = new Error("Only the class teacher can draft this overall comment") as Error & { status?: number };
+            err.status = 403;
+            throw err;
+          }
+          if (voice === "principal") {
+            const err = new Error("Only school staff can draft the principal's comment") as Error & { status?: number };
+            err.status = 403;
+            throw err;
+          }
+        }
+        const scale = await getDefaultGradingScale(ctx.session.user.schoolId, card.classGroup?.level.section);
+        const subjects = card.items
+          .filter((item) => {
+            if (item.total == null) return false;
+            const scores = item.componentScores;
+            if (scores && typeof scores === "object" && !Array.isArray(scores)) {
+              return Object.values(scores as Record<string, unknown>).some((value) =>
+                (typeof value === "number" && Number.isFinite(value)) ||
+                (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))),
+              );
+            }
+            return item.total !== 0;
+          })
+          .map((item) => ({ name: item.subject.name || item.subjectName, total: item.total!, grade: item.grade }));
+        const overallAverage = subjects.length
+          ? Math.round((subjects.reduce((sum, item) => sum + item.total, 0) / subjects.length) * 100) / 100
+          : null;
+        average = overallAverage == null ? undefined : String(overallAverage);
+        const overallBand = overallAverage == null ? undefined : scale.find((band) => overallAverage >= band.min && overallAverage <= band.max);
+        grade = overallBand?.grade;
+        if (average != null) {
+          return { reply: gradeKeyComment(student, overallBand?.remark, subjects.map((item) => item.total), voice), source: "grading-key" };
+        }
+        return { reply: `There are not enough recorded results to draft a performance comment for ${student} yet.`, source: "grading-key" };
+      }
 
       const detail = [
         subject ? `Subject: ${subject}` : "",
@@ -509,19 +597,17 @@ export const aiModule: Module = {
 
       const system =
         voice === "principal"
-          ? "You write warm, professional Nigerian school report card remarks from the school Principal's perspective — a brief, dignified overall comment on the term, not a subject-by-subject breakdown. " +
-            "Output ONLY the remark (2-3 sentences), first-person principal voice, no greeting or signature."
-          : "You write warm, professional Nigerian school report card remarks. " +
-            "Output ONLY the remark (2-4 sentences), first-person teacher voice, no greeting or signature.";
+          ? "You write concise, parent-facing Nigerian school report-card comments grounded only in the supplied academic record. Address the child by the supplied name. Be dignified and encouraging. Do not invent personality, conduct, effort, attendance, or classroom behaviour. Output exactly one clear sentence, no greeting, signature, or bullets."
+          : "You write concise, parent-facing Nigerian school report-card comments grounded only in the supplied academic record. Address the child by the supplied name. Accurately describe performance, recognize a real strength when present, and give one practical way to improve. Never use poor, weak, failure, or disappointing to describe a child. Do not invent personality, conduct, effort, attendance, or classroom behaviour. Output exactly one clear sentence, no greeting, signature, or bullets.";
       const reply = await generate(
         system,
         voice === "principal"
-          ? `Write the Principal's overall comment for ${student}'s report card.\n${detail}\n\nKeep it brief and encouraging, reflecting the student's overall performance.`
-          : `Write a report card remark for ${student}.\n${detail}\n\nMake it encouraging, mention strengths and one specific area to improve.`,
-        0.8,
-        400,
+          ? `Write the Head Teacher's report-card comment for ${student} using only the supplied details.\n${detail}`
+          : `Write the Class Teacher's report-card comment for ${student} using only the supplied details.\n${detail}`,
+        0.2,
+        220,
       );
-      return { reply };
+      return { reply: reply.split(/(?<=[.!?])\s+/)[0] ?? reply, source: "ai" };
     },
 
     // Lesson-note / quiz / assignment drafts for teachers.

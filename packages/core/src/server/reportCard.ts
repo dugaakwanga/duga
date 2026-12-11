@@ -38,6 +38,7 @@ interface ReportCardRow {
   isPublished: boolean;
   publishedAt: Date | null;
   publishedBy: string | null;
+  daysPresentOverride: number | null;
 }
 
 export interface ResultComponent {
@@ -178,30 +179,30 @@ export async function collateReportCards(opts: CollateOptions) {
   // session; that data isn't knowable until the next session is set up.
   const nextTerm = await prisma.term.findFirst({
     where: { schoolId, sessionId: term.sessionId, termNumber: term.termNumber + 1 },
+  }) ?? await prisma.term.findFirst({
+    where: { schoolId, startDate: { gt: term.endDate ?? new Date() } },
+    orderBy: { startDate: "asc" },
   });
 
   // Attendance has two distinct numbers, deliberately not divided by each
   // other:
-  // - schoolDaysOpened: this class's own calendar-aware "days opened" this
-  //   term (school-day weekdays, minus declared holidays, among days
-  //   attendance was actually taken) — shown on the card as context, not as
-  //   a percentage denominator. See computeDaysSchoolOpened.
-  // - daysRecorded / daysPresent: purely this student's own attendance rows
-  //   — how many times a teacher actually recorded THEM (any status), and
-  //   how many of those were PRESENT/LATE. A student who enrolled mid-term,
-  //   or whose earlier days haven't been backdated yet, is judged only
-  //   against days someone actually recorded for them — never against days
-  //   nobody marked them at all, backdated or not.
-  const [{ daysOpened: schoolDaysOpened }, attendanceRows] = await Promise.all([
+  // - schoolDaysOpened: configured school weekdays between the term dates,
+  //   excluding settings holidays and calendar holiday/midterm-break events.
+  // - daysRecorded / daysPresent: this student's recorded eligible days,
+  //   with morning/afternoon sessions counted separately when configured.
+  const [opened, attendanceRows] = await Promise.all([
     computeDaysSchoolOpened(schoolId, termId, classGroupId),
     prisma.studentAttendance.findMany({
       where: { schoolId, classGroupId, termId },
-      select: { studentId: true, status: true },
+      select: { studentId: true, status: true, date: true },
     }),
   ]);
+  const { daysOpened: schoolDaysOpened, sessionsPerDay } = opened;
+  const schoolOpenDates = new Set(opened.dates);
   const daysPresentByStudent = new Map<string, number>();
   const daysRecordedByStudent = new Map<string, number>();
   for (const row of attendanceRows) {
+    if (!schoolOpenDates.has(row.date.toISOString().slice(0, 10))) continue;
     daysRecordedByStudent.set(row.studentId, (daysRecordedByStudent.get(row.studentId) ?? 0) + 1);
     if (row.status === "PRESENT" || row.status === "LATE") {
       daysPresentByStudent.set(row.studentId, (daysPresentByStudent.get(row.studentId) ?? 0) + 1);
@@ -319,7 +320,7 @@ export async function collateReportCards(opts: CollateOptions) {
     const existing = existingByStudent.get(student.id);
 
     const commonData = {
-      total: Math.round(studentTotals[student.id] ?? 0),
+      total: studentTotals[student.id] ?? 0,
       average: Math.round(average * 100) / 100,
       position: overallPosition,
       classSize: students.length,
@@ -328,8 +329,9 @@ export async function collateReportCards(opts: CollateOptions) {
       sessionId: term.sessionId,
       studentAge: ageAsOf(student.dateOfBirth),
       schoolDaysOpened,
-      daysPresent: daysPresentByStudent.get(student.id) ?? 0,
-      daysRecorded: daysRecordedByStudent.get(student.id) ?? 0,
+      daysPresent: existing?.daysPresentOverride ?? (daysPresentByStudent.get(student.id) ?? 0) * sessionsPerDay,
+      daysPresentOverride: existing?.daysPresentOverride ?? null,
+      daysRecorded: (daysRecordedByStudent.get(student.id) ?? 0) * sessionsPerDay,
       feesOwed: schoolFee && schoolFee.feeAmount > 0 ? schoolFee.owing : undefined,
       nextTermFees: nextTermFees !== undefined ? nextTermFees : undefined,
       feesPayableBy: nextTerm?.startDate ?? undefined,
@@ -380,7 +382,7 @@ export async function collateReportCards(opts: CollateOptions) {
     const itemData = {
       ca,
       exam,
-      total: Math.round(score),
+      total: score,
       grade,
       remark,
       position: subjPosition,

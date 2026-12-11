@@ -32,6 +32,7 @@ export default function TeacherAttendancePage() {
   const [statuses, setStatuses] = useState<Record<string, Status>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // See attendance/page.tsx's MarkPanel for the same tracking — without
@@ -101,6 +102,18 @@ export default function TeacherAttendancePage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function clearDay() {
+    if (!classGroupId || !hasExistingRecords) return;
+    if (!confirm(`Clear all attendance for this class on ${date}? The roster will return to unmarked.`)) return;
+    setClearing(true); setError(null); setMessage(null);
+    try {
+      const result = await api<{ count: number }>("attendance/clearDay", { method: "POST", body: { date, classGroupId } });
+      setMessage(`Cleared ${result.count} attendance record(s) for ${date}.`);
+      await loadRoster();
+    } catch (e) { setError((e as Error).message); }
+    finally { setClearing(false); }
   }
 
   function markAll(st: Status) {
@@ -207,6 +220,7 @@ export default function TeacherAttendancePage() {
               </div>
 
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
+                {hasExistingRecords && <Button variant="danger" onClick={clearDay} loading={clearing}>Clear attendance</Button>}
                 <Button variant="ghost" onClick={cancel}>Cancel</Button>
                 <Button onClick={save} loading={saving}>Save attendance</Button>
               </div>

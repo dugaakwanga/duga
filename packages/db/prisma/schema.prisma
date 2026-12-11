@@ -1449,9 +1449,9 @@ model SubjectScore {
   studentId          String
   termId             String
   scores             Json
-  caTotal            Int       @default(0)
-  examTotal          Int       @default(0)
-  total              Int       @default(0)
+  caTotal            Float     @default(0)
+  examTotal          Float     @default(0)
+  total              Float     @default(0)
   submitted          Boolean   @default(false)
   submittedAt        DateTime?
   enteredByTeacherId String?
@@ -1700,7 +1700,7 @@ model CaScore {
   ca3                Int?
   test               Int?
   assignment         Int?
-  total              Int?
+  total              Float?
   enteredByTeacherId String?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -1775,6 +1775,8 @@ model ReportCard {
   studentAge         Int?
   schoolDaysOpened   Int?
   daysPresent        Int?
+  // Optional class-teacher correction; preserved when reports are re-collated.
+  daysPresentOverride Int?
   // How many times attendance was actually recorded for THIS student (any
   // status) — the denominator for their own attendance percentage. Deliberately
   // separate from schoolDaysOpened (the whole class's calendar-aware count,
@@ -1809,9 +1811,9 @@ model ReportCardItem {
   classSubjectId String?
   subjectId      String
   subjectName    String
-  ca             Int?
-  exam           Int?
-  total          Int?
+  ca             Float?
+  exam           Float?
+  total          Float?
   grade          String?
   remark         String?
   position       Int?

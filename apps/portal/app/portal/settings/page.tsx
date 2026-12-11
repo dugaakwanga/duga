@@ -132,7 +132,7 @@ export default function SettingsPage() {
     if (!datesTarget) return;
     setDatesBusy(true);
     try {
-      await api("settings/updateTermDates", { method: "POST", body: { termId: datesTarget.id, startDate: datesForm.startDate || undefined, endDate: datesForm.endDate || undefined, feesDueDate: datesForm.feesDueDate || undefined } });
+      await api("settings/updateTermDates", { method: "POST", body: { termId: datesTarget.id, startDate: datesForm.startDate || null, endDate: datesForm.endDate || null, feesDueDate: datesForm.feesDueDate || null } });
       setDatesTarget(null);
       const d = await api<SettingsData>("settings");
       setData(d);

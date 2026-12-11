@@ -237,9 +237,9 @@ export const settingsModule: Module = {
       if (!termId) throw new Error("termId required");
       const existing = await prisma.term.findFirst({ where: { id: termId, schoolId } });
       if (!existing) throw new Error("Term not found");
-      const startDate = ctx.body.startDate ? new Date(String(ctx.body.startDate)) : null;
-      const endDate = ctx.body.endDate ? new Date(String(ctx.body.endDate)) : null;
-      const feesDueDate = ctx.body.feesDueDate ? new Date(String(ctx.body.feesDueDate)) : null;
+      const startDate = ctx.body.startDate === undefined ? existing.startDate : ctx.body.startDate ? new Date(String(ctx.body.startDate)) : null;
+      const endDate = ctx.body.endDate === undefined ? existing.endDate : ctx.body.endDate ? new Date(String(ctx.body.endDate)) : null;
+      const feesDueDate = ctx.body.feesDueDate === undefined ? existing.feesDueDate : ctx.body.feesDueDate ? new Date(String(ctx.body.feesDueDate)) : null;
       if (startDate && endDate && endDate <= startDate) throw new Error("End date must be after start date");
       if (feesDueDate && endDate && feesDueDate > endDate) throw new Error("Fees-due date must not be after the term's end date");
       if (feesDueDate && startDate && feesDueDate < startDate) throw new Error("Fees-due date must not be before the term's start date");

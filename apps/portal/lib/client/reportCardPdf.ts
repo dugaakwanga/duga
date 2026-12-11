@@ -352,7 +352,7 @@ function buildAcademicTableHtml(components: ReportCardPdfComponent[], items: Rep
   const totalRow = `<tr class="total-row">
     <td class="subject-name">TOTAL / AVERAGE</td>
     ${compCols.length ? `<td colspan="${compCols.length}"></td>` : ""}
-    <td>${Math.round(totalSum)}</td>
+    <td>${Math.round(totalSum * 100) / 100}</td>
     <td>${avg}</td>
     <td colspan="2"></td>
   </tr>`;
@@ -467,13 +467,10 @@ function buildSheetHtml(
   principalSigDataUrl: string | null,
 ): string {
   const genderLabel = card.student.gender === "MALE" ? "Male" : card.student.gender === "FEMALE" ? "Female" : "";
-  // The percentage is this student's own present-count over how many times
-  // attendance was actually recorded FOR THEM — never over schoolDaysOpened
-  // (the whole class's calendar-wide count), so a student who joined
-  // mid-term or has un-backdated gaps is never judged against days nobody
-  // recorded for them.
+  // Attendance is measured against eligible school openings in this term;
+  // declared holidays and midterm breaks are excluded from that denominator.
   const pctAttendance =
-    config.showAttendance && card.daysRecorded ? `${Math.round(((card.daysPresent ?? 0) / card.daysRecorded) * 100)}%` : "";
+    config.showAttendance && card.schoolDaysOpened ? `${Math.round(((card.daysPresent ?? 0) / card.schoolDaysOpened) * 100)}%` : "";
 
   const fields: Array<[string, string]> = [
     ["Town", config.town ?? ""],

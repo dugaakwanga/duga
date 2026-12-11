@@ -63,36 +63,47 @@ const DEFAULT_SCHOOL_WEEKDAY: Record<string, boolean> = {
 };
 
 export interface DaysOpenedResult {
-  /** Distinct eligible days attendance was actually taken, × sessionsPerDay. */
+  /** Eligible school days in the term, × sessionsPerDay. */
   daysOpened: number;
   sessionsPerDay: number;
+  /** Eligible local school dates in UTC YYYY-MM-DD form. */
+  dates: string[];
 }
 
-// "Days school opened": every distinct day within the term that (a) falls on
-// a configured school day of the week (Settings → School days), (b) isn't a
-// declared holiday there, AND (c) attendance was actually recorded that day
-// — for the whole school when classGroupId is omitted, or scoped to one
-// class when given. A day nobody took attendance on is never counted,
-// holiday or not; the calendar only ever narrows the count down, it never
-// invents a day. Multiplied by the admin's configured sessions-per-day
-// (e.g. a school marking morning + afternoon separately counts each
-// calendar day twice).
+// "Days school opened": configured school weekdays between the term dates,
+// excluding settings holidays and calendar holidays/midterm breaks. Attendance
+// omissions do not reduce the school-opened denominator; each child's actual
+// attendance is counted separately on the report card.
 export async function computeDaysSchoolOpened(
   schoolId: string,
   termId: string,
   classGroupId?: string,
 ): Promise<DaysOpenedResult> {
   const term = await prisma.term.findFirst({ where: { id: termId, schoolId } });
-  if (!term) return { daysOpened: 0, sessionsPerDay: 1 };
+  if (!term) return { daysOpened: 0, sessionsPerDay: 1, dates: [] };
 
-  const [schoolDaysRaw, attendanceDays] = await Promise.all([
+  if (!term.startDate || !term.endDate) {
+    const raw = await getSetting(schoolId, "schoolDays");
+    const settings = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    return { daysOpened: 0, sessionsPerDay: settings.sessionsPerDay === 2 ? 2 : 1, dates: [] };
+  }
+  const [schoolDaysRaw, classGroup] = await Promise.all([
     getSetting(schoolId, "schoolDays"),
-    prisma.studentAttendance.findMany({
-      where: { schoolId, termId, ...(classGroupId ? { classGroupId } : {}) },
-      select: { date: true },
-      distinct: ["date"],
-    }),
+    classGroupId ? prisma.classGroup.findFirst({ where: { id: classGroupId, schoolId }, select: { level: { select: { section: true } } } }) : Promise.resolve(null),
   ]);
+  const calendarClosures = await prisma.calendarEvent.findMany({
+    where: {
+      schoolId,
+      type: { in: ["HOLIDAY", "MIDTERM_BREAK"] },
+      startDate: { lte: term.endDate },
+      endDate: { gte: term.startDate },
+      AND: [
+        { OR: [{ termId: null }, { termId }] },
+        ...(classGroupId && classGroup ? [{ OR: [{ appliesToSection: null }, { appliesToSection: classGroup.level.section }] }] : []),
+      ],
+    },
+    select: { startDate: true, endDate: true, appliesToSection: true },
+  });
 
   const cfg = schoolDaysRaw && typeof schoolDaysRaw === "object" ? (schoolDaysRaw as Record<string, unknown>) : {};
   const weekdaysCfg = cfg.weekdays && typeof cfg.weekdays === "object" ? (cfg.weekdays as Record<string, unknown>) : {};
@@ -111,14 +122,21 @@ export async function computeDaysSchoolOpened(
     return typeof configured === "boolean" ? configured : DEFAULT_SCHOOL_WEEKDAY[name];
   };
 
+  const closures = calendarClosures.filter((event) => !event.appliesToSection || !classGroup || event.appliesToSection === classGroup.level.section);
+  const today = new Date();
+  const through = new Date(Math.min(term.endDate.getTime(), Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())));
   let count = 0;
-  for (const { date } of attendanceDays) {
-    if ((term.startDate && date < term.startDate) || (term.endDate && date > term.endDate)) continue;
-    if (!isSchoolWeekday(date)) continue;
-    if (holidayDates.has(date.toISOString().slice(0, 10))) continue;
+  const dates: string[] = [];
+  const cursor = new Date(Date.UTC(term.startDate.getUTCFullYear(), term.startDate.getUTCMonth(), term.startDate.getUTCDate()));
+  for (; cursor <= through; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+    const key = cursor.toISOString().slice(0, 10);
+    if (!isSchoolWeekday(cursor) || holidayDates.has(key)) continue;
+    const date = cursor.getTime();
+    if (closures.some((event) => event.startDate.getTime() <= date && event.endDate.getTime() >= date)) continue;
     count++;
+    dates.push(key);
   }
-  return { daysOpened: count * sessionsPerDay, sessionsPerDay };
+  return { daysOpened: count * sessionsPerDay, sessionsPerDay, dates };
 }
 
 // ---------------------------------------------------------------------------

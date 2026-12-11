@@ -74,7 +74,7 @@ export default function MySubjectsPage() {
                 <div style={{ fontSize: 12.5, color: "var(--duga-muted)", marginBottom: 12 }}>
                   {s._count.lessonNotes} notes · {s._count.assignments} assignments · {s._count.tests} CBT
                 </div>
-                <Link href={`/portal/results?classSubject=${s.id}`} className="duga-btn duga-btn--accent duga-btn--sm">
+                <Link href={`/portal/teacher/subjects/${s.id}`} className="duga-btn duga-btn--accent duga-btn--sm">
                   Enter scores
                 </Link>
               </Card>

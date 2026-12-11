@@ -16,6 +16,31 @@ import { can, str, resolveSection } from "../helpers";
 const VALID_TYPES = ["HOLIDAY", "MIDTERM_BREAK", "ASSESSMENT_WINDOW", "GENERIC"] as const;
 const VALID_TARGETS = ["ASSIGNMENT", "TEST", "CBT", "RESULTS"] as const;
 
+function lagosDateEnd(now: Date): Date {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? "";
+  return new Date(`${part("year")}-${part("month")}-${part("day")}T23:59:59.999Z`);
+}
+
+/** Activate the latest scheduled term whose start date has arrived in Lagos. */
+export async function activateDueTermForSchool(schoolId: string, now = new Date()) {
+  const due = await prisma.term.findFirst({
+    where: { schoolId, status: "UPCOMING", startDate: { lte: lagosDateEnd(now) } },
+    orderBy: [{ startDate: "desc" }, { createdAt: "desc" }],
+  });
+  if (!due) return null;
+  await prisma.$transaction(async (tx) => {
+    await tx.term.updateMany({ where: { schoolId, status: "ACTIVE" }, data: { status: "CLOSED" } });
+    await tx.term.update({ where: { id: due.id }, data: { status: "ACTIVE" } });
+  });
+  return due;
+}
+
 /**
  * True when there is no ASSESSMENT_WINDOW event for the given target (no
  * window configured means "always open" — the calendar is opt-in scoping,
@@ -54,6 +79,7 @@ export const calendarModule: Module = {
   async list(ctx) {
     can(ctx, "calendar:view");
     const schoolId = ctx.session.user.schoolId;
+    await activateDueTermForSchool(schoolId);
     const section = await resolveSection(ctx);
     const termId = ctx.query.get("termId");
     const events = await prisma.calendarEvent.findMany({
@@ -65,7 +91,7 @@ export const calendarModule: Module = {
       include: { term: { select: { id: true, name: true } } },
       orderBy: { startDate: "asc" },
     });
-    const terms = await prisma.term.findMany({ where: { schoolId }, orderBy: { name: "asc" }, take: 100 });
+    const terms = await prisma.term.findMany({ where: { schoolId }, include: { session: { select: { name: true } } }, orderBy: [{ session: { createdAt: "desc" } }, { termNumber: "asc" }], take: 100 });
 
     // School-wide "days opened" for the selected term (or the active term
     // when none is selected) — every class combined, not scoped to one.

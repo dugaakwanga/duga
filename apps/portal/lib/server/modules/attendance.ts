@@ -273,6 +273,7 @@ export const attendanceModule: Module = {
       if (!["TEACHER", "OWNER", "ADMIN"].includes(role)) throw new Error("Only class teachers or admins can clear student attendance");
       await resolveMarkableClass(schoolId, classGroupId, role, ctx.session.user.teacher?.id);
       const dateObj = parseAttendanceDate(date);
+      await assertCanBackdate(schoolId, role, dateObj);
       const result = await prisma.studentAttendance.deleteMany({ where: { schoolId, classGroupId, date: dateObj } });
       await logAudit({ schoolId, userId: ctx.session.user.id, action: "attendance.cleared", entityType: "StudentAttendance", meta: { classGroupId, date, count: result.count, actorRole: role } });
       return { count: result.count };

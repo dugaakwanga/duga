@@ -1,7 +1,6 @@
 import { prisma, getDefaultGradingScale, getResultConfig } from "@duga/core/server";
 import type { Module } from ".";
 import { can, str, resolveSection, canonicalAdmissionNumber } from "../helpers";
-import { gpaCalculator, schoolAndReportCardConfig } from "./results";
 
 async function taughtClassIds(teacherId: string, withTeacher: boolean): Promise<string[] | undefined> {
   if (!withTeacher) return undefined;
@@ -212,6 +211,7 @@ export const teacherModule: Module = {
       const requested = str(ctx.query.get("classGroupId"));
       const selected = formClasses.find((c) => c.id === requested) ?? formClasses[0]!;
 
+      const activeTerm = await prisma.term.findFirst({ where: { schoolId, status: "ACTIVE" }, orderBy: { createdAt: "desc" } });
       const [roster, classSubjects] = await Promise.all([
         prisma.student.findMany({
           where: { schoolId, currentClassGroupId: selected.id, status: "ACTIVE" },
@@ -254,9 +254,9 @@ export const teacherModule: Module = {
       // whoever teaches it — this is the whole point of the class-teacher
       // view: seeing how the class does outside the subject(s) this teacher
       // personally handles.
-      const items = classSubjects.length
-        ? await prisma.reportCardItem.findMany({
-            where: { classSubjectId: { in: classSubjects.map((cs) => cs.id) }, reportCard: { schoolId, isPublished: true } },
+      const items = classSubjects.length && activeTerm
+        ? await prisma.subjectScore.findMany({
+            where: { schoolId, termId: activeTerm.id, classSubjectId: { in: classSubjects.map((cs) => cs.id) } },
             select: { total: true, classSubjectId: true },
           })
         : [];
@@ -317,6 +317,7 @@ export const teacherModule: Module = {
         classes: formClasses.map((c) => ({ id: c.id, name: `${c.level.name} ${c.name}`, studentCount: c._count.students })),
         selectedClassId: selected.id,
         studentCount: studentIds.length,
+        activeTerm: activeTerm ? { id: activeTerm.id, name: activeTerm.name } : null,
         attendance,
         subjects,
         students,
@@ -349,12 +350,22 @@ export const teacherModule: Module = {
       const section = student.classGroup.level.section;
 
       const activeTerm = await prisma.term.findFirst({ where: { schoolId, status: "ACTIVE" }, include: { session: true } });
-      const reportCard = activeTerm
-        ? await prisma.reportCard.findUnique({
-            where: { studentId_termId: { studentId, termId: activeTerm.id } },
-            include: { items: { include: { subject: true }, orderBy: { subject: { name: "asc" } } } },
+      const [classSubjects, gradingScale] = await Promise.all([
+        prisma.classSubject.findMany({ where: { schoolId, classGroupId: student.classGroup.id }, select: { id: true } }),
+        getDefaultGradingScale(schoolId, student.classGroup.level.section),
+      ]);
+      const scoreRows = activeTerm && classSubjects.length
+        ? await prisma.subjectScore.findMany({
+            where: { schoolId, termId: activeTerm.id, studentId, classSubjectId: { in: classSubjects.map((s) => s.id) } },
+            include: { classSubject: { include: { subject: true } } },
           })
-        : null;
+        : [];
+      const reportItems = scoreRows.map((row) => {
+        const total = row.total;
+        const band = gradingScale.find((b) => total >= b.min && total <= b.max);
+        return { id: row.id, subject: row.classSubject.subject, ca: row.caTotal, exam: row.examTotal, total, grade: band?.grade ?? null, position: null, classAverage: null, componentScores: row.scores as Record<string, number> | null };
+      });
+      const average = reportItems.length ? reportItems.reduce((sum, item) => sum + item.total, 0) / reportItems.length : null;
 
       const records = await prisma.studentAttendance.findMany({ where: { schoolId, studentId }, select: { status: true } });
       const present = records.filter((r) => r.status === "PRESENT" || r.status === "LATE").length;
@@ -363,21 +374,14 @@ export const teacherModule: Module = {
       // Class — it must render through the exact same PDF as what the
       // student/parent ultimately sees, not a hand-rolled summary, so the
       // teacher is actually previewing the real thing.
-      const [{ school, reportCardConfig }, gradingScale, config, gpaOf] = await Promise.all([
-        schoolAndReportCardConfig(schoolId, section),
-        getDefaultGradingScale(schoolId, section),
-        getResultConfig(schoolId, section),
-        gpaCalculator(schoolId, section),
-      ]);
+      const config = await getResultConfig(schoolId, section);
 
       return {
         student: { id: student.id, name: `${student.user.lastName} ${student.user.firstName}`, admissionNumber: student.admissionNumber, photoUrl: student.photoUrl },
         classGroupName: `${student.classGroup.level.name} ${student.classGroup.name}`,
         activeTerm: activeTerm ? { id: activeTerm.id, name: activeTerm.name, startDate: activeTerm.startDate, endDate: activeTerm.endDate, sessionName: activeTerm.session?.name ?? null } : null,
-        reportCard: reportCard ? { ...reportCard, gpa: gpaOf(reportCard.items) } : null,
+        reportCard: activeTerm ? { id: student.id, average, position: null, classSize: null, gpa: null, remark: null, psychomotor: null, coCurricular: null, attendanceRemark: null, studentAge: null, schoolDaysOpened: null, daysPresent: null, daysRecorded: null, feesOwed: null, nextTermFees: null, feesPayableBy: null, formMasterName: null, principalComment: null, principalName: null, items: reportItems, teacherSubmittedAt: null } : null,
         attendance: { total: records.length, present, rate: records.length ? Math.round((present / records.length) * 100) : 0 },
-        school,
-        reportCardConfig,
         gradingScale,
         components: config.components,
       };

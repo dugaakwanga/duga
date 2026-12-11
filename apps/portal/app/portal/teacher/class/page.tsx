@@ -91,6 +91,7 @@ interface ClassDashboard {
   classes: Array<{ id: string; name: string; studentCount: number }>;
   selectedClassId: string;
   studentCount: number;
+  activeTerm?: { id: string; name: string } | null;
   attendance: Array<{ label: string; value: number }>;
   subjects: SubjectPerf[];
   students: RosterStudent[];
@@ -298,13 +299,15 @@ export default function MyClassPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section]);
 
-  const overallAverage = data && data.subjects.length > 0
-    ? Math.round(data.subjects.reduce((a, s) => a + s.value, 0) / data.subjects.length)
+  const scoredSubjects = data?.subjects.filter((s) => s.count > 0) ?? [];
+  const scoredCount = scoredSubjects.reduce((sum, subject) => sum + subject.count, 0);
+  const overallAverage = scoredCount
+    ? Math.round(scoredSubjects.reduce((sum, subject) => sum + subject.value * subject.count, 0) / scoredCount)
     : null;
 
   return (
     <div>
-      <PageHeader title="My Class" subtitle="How your class is doing — attendance and performance across every subject, not just the ones you teach." />
+      <PageHeader title="My Class" subtitle={`Class performance and attendance${data?.activeTerm ? ` · ${data.activeTerm.name}` : ""}. Scores update from subject teachers' saved entries.`} />
 
       {error === "You are not a class teacher for any class" ? (
         <EmptyState title="You're not a class teacher" hint="This page is only for the teacher assigned as a class's form teacher. Ask an admin if you believe this is wrong." />
@@ -343,10 +346,10 @@ export default function MyClassPage() {
             </Card>
 
             <Card title="Performance by subject">
-              {data.subjects.length === 0 ? (
-                <EmptyState title="No published results yet" hint="Subject averages appear once report cards are published for this class." />
+              {scoredSubjects.length === 0 ? (
+                <EmptyState title="No scores entered for this term yet" hint="Subject performance appears as teachers save scores in My Subjects." />
               ) : (
-                <BarChart points={data.subjects.map((s) => ({ label: s.name, value: s.value }))} color="var(--duga-primary)" format={(v) => `${v}%`} />
+                <BarChart points={scoredSubjects.map((s) => ({ label: s.name, value: s.value }))} color="var(--duga-primary)" format={(v) => `${v}%`} />
               )}
             </Card>
           </div>
@@ -358,10 +361,12 @@ export default function MyClassPage() {
                   <div key={s.name} style={{ border: "1px solid var(--duga-border)", borderRadius: 10, padding: "10px 12px" }}>
                     <div style={{ fontWeight: 700, fontSize: 13.5 }}>{s.name}</div>
                     <div style={{ fontSize: 12, color: "var(--duga-muted)", marginTop: 2 }}>{s.teacherName}</div>
-                    <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 8 }}>
-                      <span style={{ fontSize: 20, fontWeight: 800 }}>{s.value}%</span>
-                      <Badge tone={s.passRate >= 75 ? "success" : s.passRate >= 50 ? "warning" : "danger"}>{s.passRate}% pass rate</Badge>
-                    </div>
+                    {s.count > 0 ? (
+                      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 8 }}>
+                        <span style={{ fontSize: 20, fontWeight: 800 }}>{s.value}%</span>
+                        <Badge tone={s.passRate >= 75 ? "success" : s.passRate >= 50 ? "warning" : "danger"}>{s.passRate}% pass rate</Badge>
+                      </div>
+                    ) : <div style={{ marginTop: 8, fontSize: 12.5, color: "var(--duga-muted)" }}>No scores entered</div>}
                   </div>
                 ))}
               </div>
@@ -399,7 +404,6 @@ export default function MyClassPage() {
             <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
               <Stat label="Attendance (all-time)" value={`${studentCard.attendance.rate}%`} hint={`${studentCard.attendance.present}/${studentCard.attendance.total} days present`} />
               <Stat label="Term average" value={studentCard.reportCard?.average !== null && studentCard.reportCard?.average !== undefined ? `${Number(studentCard.reportCard.average).toFixed(1)}%` : "—"} />
-              <Stat label="Position" value={studentCard.reportCard?.position ?? "—"} />
             </div>
 
             {!studentCard.activeTerm ? (
@@ -413,7 +417,6 @@ export default function MyClassPage() {
                 <Tabs
                   tabs={[
                     { id: "performance", label: "Performance" },
-                    { id: "report", label: "Report card" },
                   ]}
                   value={modalTab}
                   onChange={setModalTab}
@@ -440,7 +443,7 @@ export default function MyClassPage() {
                       </Table>
                     </div>
                   ) : (
-                    <EmptyState title="No subject scores yet" hint="Scores appear here once subject teachers enter and submit them." />
+                    <EmptyState title="No subject scores yet" hint="Scores appear here as subject teachers save them in My Subjects." />
                   )
                 ) : (
                   <div style={{ display: "grid", gap: 16 }}>

@@ -18,6 +18,10 @@ interface CalendarEvent {
 interface TermOption {
   id: string;
   name: string;
+  startDate: string | null;
+  endDate: string | null;
+  status: string;
+  session: { name: string };
 }
 
 interface CalendarData {
@@ -55,6 +59,9 @@ export default function CalendarPage() {
   const [form, setForm] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [datesTarget, setDatesTarget] = useState<TermOption | null>(null);
+  const [datesForm, setDatesForm] = useState({ startDate: "", endDate: "" });
+  const [datesBusy, setDatesBusy] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -131,6 +138,23 @@ export default function CalendarPage() {
     }
   }
 
+  function editTermDates(term: TermOption) {
+    setDatesTarget(term);
+    setDatesForm({ startDate: term.startDate?.slice(0, 10) ?? "", endDate: term.endDate?.slice(0, 10) ?? "" });
+    setSaveError(null);
+  }
+
+  async function saveTermDates() {
+    if (!datesTarget) return;
+    setDatesBusy(true);
+    try {
+    await api("settings/updateTermDates", { method: "POST", body: { termId: datesTarget.id, startDate: datesForm.startDate || null, endDate: datesForm.endDate || null } });
+      setDatesTarget(null);
+      await load();
+    } catch (e) { setSaveError((e as Error).message); }
+    finally { setDatesBusy(false); }
+  }
+
   if (error) return <Alert tone="danger">{error}</Alert>;
 
   return (
@@ -151,9 +175,24 @@ export default function CalendarPage() {
             </div>
           </div>
           <div style={{ fontSize: 12, color: "var(--duga-muted)", marginTop: 4 }}>
-            Counts school-day weekdays that aren&apos;t a declared holiday and had attendance actually recorded — a day
-            nobody took attendance on is never counted.
+            Counts configured school days between the selected term dates, excluding settings holidays and calendar
+            holidays or midterm breaks. Morning and afternoon are counted separately when enabled.
           </div>
+        </Card>
+      )}
+
+      {canManage && !!data?.terms.length && (
+        <Card title="Term schedule" style={{ marginBottom: 18 }}>
+          <p style={{ marginTop: 0, color: "var(--duga-muted)", fontSize: 13 }}>Set each term’s opening and closing dates here. The next term’s start date is used as the report card resumption date.</p>
+          <Table headers={["Term", "Starts", "Ends", "Status", ""]}>
+            {data.terms.map((term) => <tr key={term.id}>
+              <td>{term.name}<div style={{ fontSize: 12, color: "var(--duga-muted)" }}>{term.session.name}</div></td>
+              <td>{term.startDate ? fmt(term.startDate) : "Not set"}</td>
+              <td>{term.endDate ? fmt(term.endDate) : "Not set"}</td>
+              <td><Badge tone={term.status === "ACTIVE" ? "success" : "neutral"}>{term.status.toLowerCase()}</Badge></td>
+              <td><Button size="sm" variant="outline" onClick={() => editTermDates(term)}>Edit dates</Button></td>
+            </tr>)}
+          </Table>
         </Card>
       )}
 
@@ -234,6 +273,11 @@ export default function CalendarPage() {
           <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
           <Button loading={saving} onClick={save} disabled={!form.title || !form.startDate || !form.endDate}>Save</Button>
         </div>
+      </Modal>
+      <Modal open={!!datesTarget} onClose={() => setDatesTarget(null)} title={`Term dates — ${datesTarget?.name ?? ""}`} footer={<div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}><Button variant="ghost" onClick={() => setDatesTarget(null)}>Cancel</Button><Button onClick={() => void saveTermDates()} loading={datesBusy}>Save dates</Button></div>}>
+        <Field label="Term starts"><Input type="date" value={datesForm.startDate} onChange={(e) => setDatesForm({ ...datesForm, startDate: e.target.value })} /></Field>
+        <Field label="Term ends"><Input type="date" value={datesForm.endDate} onChange={(e) => setDatesForm({ ...datesForm, endDate: e.target.value })} /></Field>
+        {saveError && <Alert tone="danger">{saveError}</Alert>}
       </Modal>
     </div>
   );
