@@ -47,11 +47,10 @@ export async function schoolAndReportCardConfig(schoolId: string, section?: stri
   };
 }
 
-// Resolves the two auto-signing identities printed on a report card: the
-// class's own form teacher (their name + uploaded signature) and the
-// school's Principal (whichever Admin's designation contains "principal",
-// or the longest-standing Admin account if none has set one) — replacing
-// the old free-text Name fields admins used to retype by hand on every card.
+// Resolve the report-card signatory by the class's school section: Nursery
+// and Primary use the designated Head Teacher; Secondary uses the designated
+// Principal. Never substitute an unrelated administrator when no designation
+// matches, as that can print the same person under the wrong title.
 async function resolveSignatories(
   schoolId: string,
   classGroupIds: Array<string | null | undefined>,
@@ -60,20 +59,26 @@ async function resolveSignatories(
   principalDesignation: string;
   principalSignatureUrl: string | null;
   formTeachersByClassGroup: Map<string, { name: string; signatureUrl: string | null }>;
+  sectionSignatoriesByClassGroup: Map<string, { name: string | null; designation: string; signatureUrl: string | null }>;
 }> {
   const uniqueIds = [...new Set(classGroupIds.filter((id): id is string => Boolean(id)))];
-  const adminSelect = { include: { user: { select: { firstName: true, lastName: true } } } } as const;
-  const [principalMatch, classGroups] = await Promise.all([
-    prisma.admin.findFirst({
-      where: { schoolId, designation: { contains: "principal", mode: "insensitive" } },
+  const [admins, teachers, classGroups] = await Promise.all([
+    prisma.admin.findMany({
+      where: { schoolId, OR: [{ designation: { contains: "principal", mode: "insensitive" } }, { designation: { contains: "head", mode: "insensitive" } }] },
       orderBy: { createdAt: "asc" },
-      ...adminSelect,
+      select: { designation: true, sections: true, signatureUrl: true, user: { select: { id: true, firstName: true, lastName: true, teacher: { select: { designation: true, sections: true, signatureUrl: true } } } } },
+    }),
+    prisma.teacher.findMany({
+      where: { schoolId, OR: [{ designation: { contains: "principal", mode: "insensitive" } }, { designation: { contains: "head", mode: "insensitive" } }] },
+      orderBy: { createdAt: "asc" },
+      select: { designation: true, sections: true, signatureUrl: true, user: { select: { id: true, firstName: true, lastName: true, admin: { select: { designation: true, sections: true, signatureUrl: true } } } } },
     }),
     uniqueIds.length
       ? prisma.classGroup.findMany({
           where: { id: { in: uniqueIds } },
           select: {
             id: true,
+            level: { select: { section: true, name: true } },
             formTeacher: {
               select: { signatureUrl: true, user: { select: { firstName: true, lastName: true, admin: { select: { signatureUrl: true } } } } },
             },
@@ -81,26 +86,73 @@ async function resolveSignatories(
         })
       : Promise.resolve([]),
   ]);
-  // Only an admin who actually claimed the "Principal" designation lends
-  // their title to the label. Falling back to just the longest-standing
-  // admin account (so cards aren't blank before anyone's set that up) must
-  // NOT also adopt whatever unrelated designation that account happens to
-  // already hold (e.g. a legacy "Administrator" value) — the printed label
-  // always defaults to "Principal" in that case.
-  const principalAdmin = principalMatch ?? (await prisma.admin.findFirst({ where: { schoolId }, orderBy: { createdAt: "asc" }, ...adminSelect }));
-  const formTeachersByClassGroup = new Map<string, { name: string; signatureUrl: string | null }>();
-  for (const cg of classGroups) {
-    if (!cg.formTeacher) continue;
-    formTeachersByClassGroup.set(cg.id, {
-      name: `${cg.formTeacher.user.firstName} ${cg.formTeacher.user.lastName}`,
-      signatureUrl: cg.formTeacher.user.admin?.signatureUrl || cg.formTeacher.signatureUrl,
+
+  type Candidate = { userId: string; firstName: string; lastName: string; designations: string[]; sections: string[]; signatureUrl: string | null };
+  const candidates = new Map<string, Candidate>();
+  const addCandidate = (candidate: Candidate) => {
+    const existing = candidates.get(candidate.userId);
+    if (!existing) candidates.set(candidate.userId, candidate);
+    else {
+      existing.designations = [...new Set([...existing.designations, ...candidate.designations])];
+      existing.sections = [...new Set([...existing.sections, ...candidate.sections])];
+      existing.signatureUrl = candidate.signatureUrl || existing.signatureUrl;
+    }
+  };
+  const toSections = (value: unknown): string[] => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string").map((v) => v.trim().toLowerCase()).filter(Boolean) : [];
+  for (const admin of admins) {
+    const teacher = admin.user.teacher;
+    addCandidate({
+      userId: admin.user.id,
+      firstName: admin.user.firstName,
+      lastName: admin.user.lastName,
+      designations: [admin.designation, teacher?.designation].filter((value): value is string => Boolean(value)),
+      sections: [...toSections(admin.sections), ...toSections(teacher?.sections)],
+      signatureUrl: admin.signatureUrl || teacher?.signatureUrl || null,
     });
   }
+  for (const teacher of teachers) {
+    const admin = teacher.user.admin;
+    addCandidate({
+      userId: teacher.user.id,
+      firstName: teacher.user.firstName,
+      lastName: teacher.user.lastName,
+      designations: [teacher.designation, admin?.designation].filter((value): value is string => Boolean(value)),
+      sections: [...toSections(teacher.sections), ...toSections(admin?.sections)],
+      signatureUrl: admin?.signatureUrl || teacher.signatureUrl || null,
+    });
+  }
+
+  const sectionSignatoriesByClassGroup = new Map<string, { name: string | null; designation: string; signatureUrl: string | null }>();
+  const formTeachersByClassGroup = new Map<string, { name: string; signatureUrl: string | null }>();
+  for (const cg of classGroups) {
+    if (cg.formTeacher) {
+      formTeachersByClassGroup.set(cg.id, {
+        name: `${cg.formTeacher.user.firstName} ${cg.formTeacher.user.lastName}`,
+        signatureUrl: cg.formTeacher.user.admin?.signatureUrl || cg.formTeacher.signatureUrl,
+      });
+    }
+    const sectionText = `${cg.level.section} ${cg.level.name}`.toLowerCase();
+    const isSecondary = /secondary|\bjss\b|\bsss\b|\bss[1-3]\b/.test(sectionText);
+    const designation = isSecondary ? "Principal" : "Head Teacher";
+    const requiredTitle = isSecondary ? /principal/i : /head\s*teacher/i;
+    const section = String(cg.level.section).trim().toLowerCase();
+    const signatory = [...candidates.values()].find((candidate) =>
+      candidate.designations.some((title) => requiredTitle.test(title)) &&
+      (!candidate.sections.length || candidate.sections.includes(section)),
+    );
+    sectionSignatoriesByClassGroup.set(cg.id, {
+      name: signatory ? `${signatory.firstName} ${signatory.lastName}` : null,
+      designation,
+      signatureUrl: signatory?.signatureUrl ?? null,
+    });
+  }
+  const defaultSignatory = sectionSignatoriesByClassGroup.values().next().value;
   return {
-    principalName: principalAdmin ? `${principalAdmin.user.firstName} ${principalAdmin.user.lastName}` : null,
-    principalDesignation: principalMatch?.designation || "Principal",
-    principalSignatureUrl: principalAdmin?.signatureUrl ?? null,
+    principalName: defaultSignatory?.name ?? null,
+    principalDesignation: defaultSignatory?.designation ?? "Principal",
+    principalSignatureUrl: defaultSignatory?.signatureUrl ?? null,
     formTeachersByClassGroup,
+    sectionSignatoriesByClassGroup,
   };
 }
 
@@ -110,13 +162,14 @@ function applySignatories<T extends { classGroupId?: string | null }>(
 ): Array<T & { formMasterName: string | null; formMasterSignatureUrl: string | null; principalName: string | null; principalDesignation: string; principalSignatureUrl: string | null }> {
   return cards.map((rc) => {
     const ft = rc.classGroupId ? signatories.formTeachersByClassGroup.get(rc.classGroupId) : undefined;
+    const sectionSignatory = rc.classGroupId ? signatories.sectionSignatoriesByClassGroup.get(rc.classGroupId) : undefined;
     return {
       ...rc,
       formMasterName: ft?.name ?? null,
       formMasterSignatureUrl: ft?.signatureUrl ?? null,
-      principalName: signatories.principalName,
-      principalDesignation: signatories.principalDesignation,
-      principalSignatureUrl: signatories.principalSignatureUrl,
+      principalName: sectionSignatory?.name ?? null,
+      principalDesignation: sectionSignatory?.designation ?? signatories.principalDesignation,
+      principalSignatureUrl: sectionSignatory?.signatureUrl ?? null,
     };
   });
 }

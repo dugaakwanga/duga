@@ -190,7 +190,7 @@ export default function ProfilePage() {
           {isSignatory && (
             <>
               {isPrincipalCandidate && (
-                <Field label="Designation" hint={'Printed on every report card — e.g. "Principal" or "Head Teacher". The admin whose designation contains "Principal" is used as the school-wide signatory.'}>
+                <Field label="Designation" hint={'Report cards use the designated Head Teacher for Nursery/Primary and the designated Principal for Secondary, according to the class section.'}>
                   <Input value={designation} onChange={(e) => setDesignation(e.target.value)} placeholder="Principal" />
                 </Field>
               )}
@@ -199,7 +199,7 @@ export default function ProfilePage() {
                 hint={
                   me.role === "TEACHER"
                     ? "Uploaded once, auto-attached to every report card for your class."
-                    : "Uploaded once, auto-attached to every report card school-wide if your designation above is Principal."
+                    : "Uploaded once, auto-attached to report cards when your designation and assigned section make you the Head Teacher or Principal signatory."
                 }
               >
                 <div style={{ display: "flex", gap: 10, alignItems: "center" }}>

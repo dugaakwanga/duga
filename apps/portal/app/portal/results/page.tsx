@@ -1392,7 +1392,7 @@ export default function ResultsPage() {
           </div>
           <div style={{ marginTop: 14 }}>
             <Alert tone="info">
-              Signatures are handled automatically: each class teacher and the school&apos;s Principal upload their signature once on their own Profile page, and it&apos;s attached to every report card that applies to them.
+              Signatures are attached by class section: Nursery/Primary use the designated Head Teacher, while Secondary uses the designated Principal. Each signatory uploads a signature once on their Profile page.
             </Alert>
           </div>
           {previewUrl && (
@@ -1479,7 +1479,7 @@ export default function ResultsPage() {
           </Field>}
           {(role !== "TEACHER" || isHeadTeacher) && <Field
             label={`${detailsTarget.principalDesignation || "Principal"}'s Comment`}
-            hint={detailsTarget.principalName ? `Signed by ${detailsTarget.principalName}.` : "Set a designation and signature on an admin's Profile page to have their name attached."}
+            hint={detailsTarget.principalName ? `Signed by ${detailsTarget.principalName}.` : `Assign a ${detailsTarget.principalDesignation || "section signatory"} designation and upload a signature on the staff member's Profile page.`}
           >
             <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
               <Textarea rows={2} value={detailsForm.principalComment} onChange={(e) => setDetailsForm({ ...detailsForm, principalComment: e.target.value })} style={{ flexGrow: 1 }} />

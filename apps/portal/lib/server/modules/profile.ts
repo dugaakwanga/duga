@@ -41,6 +41,15 @@ export const profileModule: Module = {
         update: adminData,
         create: { userId: ctx.session.user.id, schoolId: ctx.session.user.schoolId, ...adminData },
       });
+      // A dual-role admin/teacher may be the designated Head Teacher. Keep
+      // the teacher-side designation in sync so teaching Results access and
+      // section signatory resolution use the same title as the admin profile.
+      if (typeof b.designation === "string") {
+        await prisma.teacher.updateMany({
+          where: { userId: ctx.session.user.id, schoolId: ctx.session.user.schoolId },
+          data: { designation: b.designation || null },
+        });
+      }
     }
     return user;
   },
