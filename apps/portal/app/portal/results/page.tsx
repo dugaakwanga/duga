@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { PageHeader, Card, Badge, Table, Alert, Spinner, EmptyState, Button, Field, Select, Input, Textarea, Modal, ProgressBar, Icon } from "@duga/ui";
+import { PageHeader, Card, Badge, Table, Alert, Spinner, EmptyState, Button, Field, Select, Input, Textarea, Modal, ProgressBar } from "@duga/ui";
 import { computeScoreTotals, scoreMaximums } from "@duga/core";
 import { api } from "@/lib/client/api";
 import { downloadScoreWorkbook, readScoreWorkbook } from "@/lib/client/scoreWorkbook";
@@ -1033,7 +1033,7 @@ export default function ResultsPage() {
                 </tbody>
               </table>
               <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--duga-muted)" }}>
-                Marks are added directly. CA is out of {sheet.config.caCap} and exam is out of {sheet.config.examCap}. Lock a component independently, or reopen one you've already locked — the rest stay untouched either way.
+                Marks are added directly. CA is out of {sheet.config.caCap} and exam is out of {sheet.config.examCap}. Lock a component independently, or reopen one you have already locked — the rest stay untouched either way.
               </div>
             </div>
           )}
