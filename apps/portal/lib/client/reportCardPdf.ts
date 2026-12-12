@@ -599,15 +599,16 @@ async function renderSheetCanvas(html: string): Promise<HTMLCanvasElement> {
 // needs, each page just an image of that horizontal strip — the standard
 // html2canvas+jsPDF recipe for turning an arbitrary-height DOM snapshot into
 // a paginated PDF.
-async function canvasToPdf(canvas: HTMLCanvasElement): Promise<JsPDFType> {
+async function canvasToPdf(canvas: HTMLCanvasElement, existingDoc?: JsPDFType): Promise<JsPDFType> {
   const { jsPDF } = await import("jspdf");
-  const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+  const doc = existingDoc ?? new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
   const pageWidth = 210;
   const pageHeight = 297;
   const imgData = canvas.toDataURL("image/jpeg", 0.93);
   const imgHeight = (canvas.height * pageWidth) / canvas.width;
   let heightLeft = imgHeight;
   let position = 0;
+  if (existingDoc) doc.addPage();
   doc.addImage(imgData, "JPEG", 0, position, pageWidth, imgHeight);
   heightLeft -= pageHeight;
   while (heightLeft > 0.5) {
@@ -676,6 +677,7 @@ async function buildReportCardDoc(
   card: ReportCardPdfData,
   components: ReportCardPdfComponent[],
   gradeBands: ReportCardPdfGradeBand[],
+  existingDoc?: JsPDFType,
 ) {
   const [logoDataUrl, photoDataUrl, formSigDataUrl, principalSigDataUrl] = await Promise.all([
     config.showLogo ? toDataUrl(school.logoUrl) : Promise.resolve(null),
@@ -685,7 +687,7 @@ async function buildReportCardDoc(
   ]);
   const html = buildSheetHtml(school, config, card, components, gradeBands, logoDataUrl, photoDataUrl, formSigDataUrl, principalSigDataUrl);
   const canvas = await renderSheetCanvas(html);
-  const doc = await canvasToPdf(canvas);
+  const doc = await canvasToPdf(canvas, existingDoc);
   const name = `${card.student.firstName} ${card.student.lastName}`;
   return { doc, name };
 }
@@ -699,6 +701,23 @@ export async function downloadReportCardPdf(
 ): Promise<void> {
   const { doc, name } = await buildReportCardDoc(school, config, card, components, gradeBands);
   doc.save(`report-card-${(card.student.admissionNumber ?? name).replace(/\s+/g, "-")}-${(card.term?.name ?? "term").replace(/\s+/g, "-")}.pdf`);
+}
+
+export async function downloadReportCardsPdf(
+  school: ReportCardPdfSchool,
+  config: ReportCardPdfConfig,
+  cards: ReportCardPdfData[],
+  components: ReportCardPdfComponent[] = SAMPLE_REPORT_COMPONENTS,
+  gradeBands: ReportCardPdfGradeBand[] = SAMPLE_GRADE_BANDS,
+  filename = "class-results.pdf",
+): Promise<void> {
+  if (cards.length === 0) throw new Error("There are no report cards to include in this class PDF.");
+  let doc: JsPDFType | undefined;
+  for (const card of cards) {
+    const result = await buildReportCardDoc(school, config, card, components, gradeBands, doc);
+    doc = result.doc;
+  }
+  doc?.save(filename);
 }
 
 // Renders the PDF and returns an object URL for it — used by the report-card

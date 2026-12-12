@@ -8,6 +8,7 @@ import { downloadScoreWorkbook, readScoreWorkbook } from "@/lib/client/scoreWork
 import { useSection } from "@/components/SectionContext";
 import {
   downloadReportCardPdf,
+  downloadReportCardsPdf,
   renderReportCardPreviewUrl,
   type ReportCardPdfConfig,
   type ReportCardPdfSchool,
@@ -231,6 +232,7 @@ export default function ResultsPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadingClassPdf, setDownloadingClassPdf] = useState<string | null>(null);
   const [viewTarget, setViewTarget] = useState<ReportCard | null>(null);
   const [reportPreviewUrl, setReportPreviewUrl] = useState<string | null>(null);
   const [reportPreviewing, setReportPreviewing] = useState(false);
@@ -864,6 +866,55 @@ export default function ResultsPage() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function downloadClassPdf(rows: ReportCard[], className: string) {
+    if (!school || !reportCardConfig) return alert("Report card settings are still loading — try again in a moment.");
+    setDownloadingClassPdf(className);
+    try {
+      const reportCards = rows.map((rc) => ({
+        student: { ...rc.student.user, admissionNumber: rc.student.admissionNumber, photoUrl: rc.student.photoUrl, gender: rc.student.gender },
+        className: rc.classGroup ? `${rc.classGroup.level.name} ${rc.classGroup.name}` : null,
+        term: rc.term,
+        sessionName: rc.term?.session?.name ?? null,
+        average: rc.average,
+        position: rc.position,
+        classSize: rc.classSize ?? null,
+        gpa: rc.gpa ?? null,
+        items: rc.items ? rc.items.map((item) => ({ ...item, remark: item.remark ?? null, position: item.position ?? null })) : null,
+        psychomotor: rc.psychomotor ?? null,
+        coCurricular: rc.coCurricular ?? null,
+        attendanceRemark: rc.attendanceRemark ?? null,
+        studentAge: rc.studentAge ?? null,
+        schoolDaysOpened: rc.schoolDaysOpened ?? null,
+        daysPresent: rc.daysPresent ?? null,
+        daysRecorded: rc.daysRecorded ?? null,
+        feesOwed: rc.feesOwed != null ? Number(rc.feesOwed) : null,
+        nextTermFees: rc.nextTermFees != null ? Number(rc.nextTermFees) : null,
+        feesPayableBy: rc.feesPayableBy ?? null,
+        remark: rc.remark ?? null,
+        formMasterName: rc.formMasterName ?? null,
+        formMasterSignatureUrl: rc.formMasterSignatureUrl ?? null,
+        principalComment: rc.principalComment ?? null,
+        principalName: rc.principalName ?? null,
+        principalDesignation: rc.principalDesignation ?? null,
+        principalSignatureUrl: rc.principalSignatureUrl ?? null,
+      }));
+      const sections = new Set(rows.map((rc) => rc.classGroup?.level.section).filter(Boolean));
+      const sectionLabel = sections.size === 1 ? `${[...sections][0]} Section`.toUpperCase() : reportCardConfig.sectionLabel;
+      await downloadReportCardsPdf(
+        school,
+        { ...reportCardConfig, sectionLabel },
+        reportCards,
+        config?.components,
+        gradingScale.length ? gradingScale : undefined,
+        `${className} results${printTermId ? ` - ${rows[0]?.term?.name ?? "term"}` : ""}.pdf`.replace(/[\\/:*?"<>|]/g, "-"),
+      );
+    } catch (e) {
+      alert((e as Error).message);
+    } finally {
+      setDownloadingClassPdf(null);
+    }
+  }
+
   async function loadData() {
     try {
       const d = await api<{ reportCards?: ReportCard[]; config?: ResultConfig; submissions?: Record<string, SubStatus> }>("results");
@@ -1257,8 +1308,9 @@ export default function ResultsPage() {
                   </Badge>
                 </summary>
                 {(role === "ADMIN" || role === "OWNER") && (
-                  <div style={{ display: "flex", justifyContent: "flex-end", margin: "8px 0" }}>
+                  <div style={{ display: "grid", justifyItems: "end", gap: 8, margin: "8px 0" }}>
                     <Button size="sm" variant="outline" onClick={() => downloadClassCsv(rows, className)}>Download class CSV</Button>
+                    <Button size="sm" variant="outline" loading={downloadingClassPdf === className} onClick={() => void downloadClassPdf(rows, className)}>Download class PDF</Button>
                   </div>
                 )}
                 <div style={{ marginTop: 8 }}>
@@ -1276,11 +1328,8 @@ export default function ResultsPage() {
                         </td>
                         <td>
                           <div style={{ display: "flex", gap: 6 }}>
-                            {role === "TEACHER" ? (
-                              <Button size="sm" variant="outline" loading={reportPreviewing && viewTarget?.id === rc.id} onClick={() => void viewParentResult(rc)}>View parent result</Button>
-                            ) : (
-                              <Button size="sm" variant="outline" loading={downloadingId === rc.id} onClick={() => downloadPdf(rc)}>PDF</Button>
-                            )}
+                            <Button size="sm" variant="outline" loading={reportPreviewing && viewTarget?.id === rc.id} onClick={() => void viewParentResult(rc)}>View</Button>
+                            {role !== "TEACHER" && <Button size="sm" variant="outline" loading={downloadingId === rc.id} onClick={() => downloadPdf(rc)}>PDF</Button>}
                             {!rc.isPublished && (role === "ADMIN" || role === "OWNER") && rc.termId && (
                               <Button size="sm" variant="accent" onClick={() => publishStudent(rc)}>Publish</Button>
                             )}
