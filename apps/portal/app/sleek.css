@@ -187,7 +187,9 @@
 .results-sheet-scroll { overflow-x: auto; max-width: 100%; }
 .results-entry-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .results-entry-actions > * { flex: 0 0 auto; white-space: nowrap; }
-.results-score-input { width: 100%; padding: 6px 8px; border: 1px solid var(--duga-border); border-radius: 8px; font-size: 16px; }
+.results-score-input { box-sizing: border-box; width: 100%; min-width: 82px; min-height: 48px; padding: 9px 10px; border: 2px solid var(--duga-border); border-radius: 9px; background: var(--duga-surface, #fff); color: var(--duga-text, #172b4d); font-size: 20px; font-weight: 700; line-height: 1.2; text-align: center; }
+.results-score-input:focus-visible { border-color: var(--duga-primary); outline: 3px solid color-mix(in srgb, var(--duga-primary) 22%, transparent); outline-offset: 1px; }
+.results-score-input:disabled { opacity: .75; font-weight: 700; }
 .results-sheet-tools { display: grid; gap: 12px; margin-bottom: 16px; }
 .results-sheet-tools progress { width: 100%; }
 .results-workbook-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }

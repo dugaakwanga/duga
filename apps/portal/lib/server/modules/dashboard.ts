@@ -26,7 +26,7 @@ export const dashboardModule: Module = {
         const row = await prisma.schoolSetting.findUnique({ where: { schoolId_key: { schoolId, key: "adminFinanceAccess" } } });
         finance = financeOn && (row?.value === true || row?.value === "true");
       }
-      const attendanceWhere = { schoolId, student: { status: "ACTIVE", user: { status: "ACTIVE" }, ...(section ? { section } : {}) } };
+      const attendanceWhere = { schoolId, student: { status: "ACTIVE" as const, user: { status: "ACTIVE" as const }, ...(section ? { section } : {}) } };
       const [studentCount, staff, classCount, feeStudents, applications, unpaidOtherFees, today, attendanceTotal, attendancePresent, averageResult] = await Promise.all([
         prisma.student.count({ where: studentWhere }),
         staffBreakdown(schoolId, section),

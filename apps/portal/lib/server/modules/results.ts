@@ -260,23 +260,38 @@ export const resultsModule: Module = {
       ]);
       const classIds = [...new Set(reportCards.map((rc) => rc.classGroupId).filter((id): id is string => !!id))];
       const termIds = [...new Set(reportCards.map((rc) => rc.termId))];
-      const [attendanceRows, openingCounts] = await Promise.all([
-        classIds.length && termIds.length ? prisma.studentAttendance.findMany({ where: { schoolId, classGroupId: { in: classIds }, termId: { in: termIds }, studentId: { in: reportCards.map((rc) => rc.studentId) } }, select: { studentId: true, classGroupId: true, termId: true, status: true, date: true } }) : Promise.resolve([]),
-        Promise.all([...new Set(reportCards.filter((rc) => rc.classGroupId).map((rc) => `${rc.classGroupId}:${rc.termId}`))].map(async (key) => {
+      const openingCounts = await Promise.all([...new Set(reportCards.filter((rc) => rc.classGroupId).map((rc) => `${rc.classGroupId}:${rc.termId}`))].map(async (key) => {
           const [classGroupId, termId] = key.split(":");
           return [key, await computeDaysSchoolOpened(schoolId, termId!, classGroupId)] as const;
-        })),
-      ]);
+        }));
       const openings = new Map(openingCounts);
+      const openDateKeys = [...openings.values()].flatMap((opening) => opening.dates);
+      const firstOpenDate = openDateKeys.sort()[0];
+      const lastOpenDate = openDateKeys.at(-1);
+      const attendanceRows = classIds.length && termIds.length && firstOpenDate && lastOpenDate
+        ? await prisma.studentAttendance.findMany({
+            where: {
+              schoolId,
+              classGroupId: { in: classIds },
+              studentId: { in: reportCards.map((rc) => rc.studentId) },
+              date: { gte: new Date(`${firstOpenDate}T00:00:00.000Z`), lte: new Date(`${lastOpenDate}T23:59:59.999Z`) },
+            },
+            select: { studentId: true, classGroupId: true, status: true, date: true },
+          })
+        : [];
       const attendanceByStudent = new Map<string, { recorded: number; present: number }>();
       for (const row of attendanceRows) {
-        const key = `${row.classGroupId}:${row.termId}:${row.studentId}`;
-        const opening = openings.get(`${row.classGroupId}:${row.termId}`);
-        if (!opening?.dates.includes(row.date.toISOString().slice(0, 10))) continue;
-        const tally = attendanceByStudent.get(key) ?? { recorded: 0, present: 0 };
-        tally.recorded++;
-        if (row.status === "PRESENT" || row.status === "LATE") tally.present++;
-        attendanceByStudent.set(key, tally);
+        const dateKey = row.date.toISOString().slice(0, 10);
+        for (const rc of reportCards) {
+          if (rc.classGroupId !== row.classGroupId || rc.studentId !== row.studentId) continue;
+          const key = `${rc.classGroupId}:${rc.termId}`;
+          if (!openings.get(key)?.dates.includes(dateKey)) continue;
+          const tallyKey = `${key}:${rc.studentId}`;
+          const tally = attendanceByStudent.get(tallyKey) ?? { recorded: 0, present: 0 };
+          tally.recorded++;
+          if (row.status === "PRESENT" || row.status === "LATE") tally.present++;
+          attendanceByStudent.set(tallyKey, tally);
+        }
       }
       const cardsWithCurrentAttendance = reportCards.map((rc) => {
         const key = `${rc.classGroupId}:${rc.termId}`;
@@ -304,6 +319,25 @@ export const resultsModule: Module = {
         include: { term: { include: { session: true } }, student: { select: { id: true, photoUrl: true, admissionNumber: true, gender: true, feeAmount: true, feeDays: true, feePaidThrough: true, user: { select: { firstName: true, lastName: true } } } }, classGroup: { include: { level: true } } },
         orderBy: { createdAt: "desc" },
       });
+      const parentClassIds = [...new Set(reportCards.map((rc) => rc.classGroupId).filter((id): id is string => !!id))];
+      const parentTermIds = [...new Set(reportCards.map((rc) => rc.termId))];
+      const parentOpenings = await Promise.all(reportCards.filter((rc) => rc.classGroupId).map(async (rc) => [
+        `${rc.classGroupId}:${rc.termId}`,
+        await computeDaysSchoolOpened(schoolId, rc.termId, rc.classGroupId!),
+      ] as const));
+      const parentOpeningMap = new Map(parentOpenings);
+      const parentOpenDateKeys = [...parentOpeningMap.values()].flatMap((opening) => opening.dates).sort();
+      const parentAttendanceRows = parentClassIds.length && parentTermIds.length && parentOpenDateKeys.length
+        ? await prisma.studentAttendance.findMany({
+            where: {
+              schoolId,
+              classGroupId: { in: parentClassIds },
+              studentId: { in: reportCards.map((rc) => rc.studentId) },
+              date: { gte: new Date(`${parentOpenDateKeys[0]}T00:00:00.000Z`), lte: new Date(`${parentOpenDateKeys[parentOpenDateKeys.length - 1]}T23:59:59.999Z`) },
+            },
+            select: { studentId: true, classGroupId: true, status: true, date: true },
+          })
+        : [];
 
       // Gate: only show published cards that are paid/overridden. Unified
       // with tests/assignments/elearn/games/live under one date-aware fee
@@ -312,10 +346,18 @@ export const resultsModule: Module = {
       const gated = [];
       for (const rc of reportCards) {
         if (!rc.isPublished) continue;
+        const opening = parentOpeningMap.get(`${rc.classGroupId}:${rc.termId}`);
+        const eligibleAttendance = parentAttendanceRows.filter((row) =>
+          row.studentId === rc.studentId && row.classGroupId === rc.classGroupId && opening?.dates.includes(row.date.toISOString().slice(0, 10)),
+        );
+        const presentSessions = eligibleAttendance.filter((row) => row.status === "PRESENT" || row.status === "LATE").length * (opening?.sessionsPerDay ?? 1);
         const access = await resolveResultsAccess(rc.studentId, rc.termId);
         const items = access.allowed ? await prisma.reportCardItem.findMany({ where: { reportCardId: rc.id }, include: { subject: true }, orderBy: { position: "asc" } }) : null;
         gated.push({
           ...rc,
+          schoolDaysOpened: opening?.daysOpened ?? 0,
+          daysPresent: rc.daysPresentOverride ?? presentSessions,
+          daysRecorded: eligibleAttendance.length * (opening?.sessionsPerDay ?? 1),
           access: access.allowed ? "granted" : "locked",
           gatedReason: access.reason,
           gpa: gpaOf(items),

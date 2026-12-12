@@ -178,6 +178,15 @@ export const attendanceModule: Module = {
 
     const dateObj = parseAttendanceDate(date);
     await assertCanBackdate(schoolId, role, dateObj);
+    const matchingTerm = await prisma.term.findFirst({
+      where: { schoolId, startDate: { lte: dateObj }, endDate: { gte: dateObj } },
+      select: { id: true },
+    });
+    const activeTerm = matchingTerm ?? await prisma.term.findFirst({
+      where: { schoolId, status: "ACTIVE" },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
     const roster = await prisma.student.findMany({ where: { schoolId, currentClassGroupId: classGroupId, status: "ACTIVE" }, select: { id: true } });
     const rosterIds = new Set(roster.map((student) => student.id));
     if (entries.some((entry) => !rosterIds.has(entry.studentId))) throw new Error("Attendance can only be recorded for active students in this class");
@@ -186,11 +195,12 @@ export const attendanceModule: Module = {
       if (!["PRESENT", "ABSENT", "LATE", "EXCUSED"].includes(e.status)) continue;
       const row = await prisma.studentAttendance.upsert({
         where: { studentId_date_classGroupId: { studentId: e.studentId, date: dateObj, classGroupId } },
-        update: { status: e.status as "PRESENT", remark: e.remark, takenByTeacherId: teacher?.id, takenAt: new Date() },
+        update: { status: e.status as "PRESENT", remark: e.remark, termId: activeTerm?.id, takenByTeacherId: teacher?.id, takenAt: new Date() },
         create: {
           schoolId,
           studentId: e.studentId,
           date: dateObj,
+          termId: activeTerm?.id,
           classGroupId,
           status: e.status as "PRESENT",
           remark: e.remark,

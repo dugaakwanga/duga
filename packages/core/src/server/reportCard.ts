@@ -193,7 +193,13 @@ export async function collateReportCards(opts: CollateOptions) {
   const [opened, attendanceRows] = await Promise.all([
     computeDaysSchoolOpened(schoolId, termId, classGroupId),
     prisma.studentAttendance.findMany({
-      where: { schoolId, classGroupId, termId },
+      where: {
+        schoolId,
+        classGroupId,
+        ...(term.startDate && term.endDate
+          ? { date: { gte: term.startDate, lte: term.endDate }, OR: [{ termId }, { termId: null }] }
+          : { termId }),
+      },
       select: { studentId: true, status: true, date: true },
     }),
   ]);
@@ -273,7 +279,11 @@ export async function collateReportCards(opts: CollateOptions) {
     subjectScoreRows[key] = byStudent;
 
     for (const student of students) {
-      const total = byStudent.get(student.id)?.total ?? 0;
+      const score = byStudent.get(student.id);
+      // A missing score row means this subject has not been submitted for
+      // this student. Do not turn that absence into a zero in either average.
+      if (!score) continue;
+      const total = score.total;
       subjectStudents[key].push(total);
       studentTotals[student.id] = (studentTotals[student.id] ?? 0) + total;
       studentCount[student.id] = (studentCount[student.id] ?? 0) + 1;
