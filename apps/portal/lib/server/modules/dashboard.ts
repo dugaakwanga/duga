@@ -26,7 +26,7 @@ export const dashboardModule: Module = {
         const row = await prisma.schoolSetting.findUnique({ where: { schoolId_key: { schoolId, key: "adminFinanceAccess" } } });
         finance = financeOn && (row?.value === true || row?.value === "true");
       }
-      const attendanceWhere = { schoolId, ...(section ? { student: { section } } : {}) };
+      const attendanceWhere = { schoolId, student: { status: "ACTIVE", user: { status: "ACTIVE" }, ...(section ? { section } : {}) } };
       const [studentCount, staff, classCount, feeStudents, applications, unpaidOtherFees, today, attendanceTotal, attendancePresent, averageResult] = await Promise.all([
         prisma.student.count({ where: studentWhere }),
         staffBreakdown(schoolId, section),
@@ -53,7 +53,7 @@ export const dashboardModule: Module = {
         // shipping thousands of rows over the wire on every dashboard load.
         prisma.studentAttendance.count({ where: attendanceWhere }),
         prisma.studentAttendance.count({ where: { ...attendanceWhere, status: { in: ["PRESENT", "LATE"] } } }),
-        prisma.reportCard.aggregate({ where: { schoolId, isPublished: true, ...(section ? { classGroup: { level: { section } } } : {}) }, _avg: { average: true }, _count: { average: true } }),
+        prisma.reportCard.aggregate({ where: { schoolId, isPublished: true, student: { status: "ACTIVE", user: { status: "ACTIVE" } }, ...(section ? { classGroup: { level: { section } } } : {}) }, _avg: { average: true }, _count: { average: true } }),
       ]);
       const attendanceRate = attendanceTotal ? Math.round((attendancePresent / attendanceTotal) * 100) : 0;
       const schoolFeeLedger = await schoolFeeLedgerFor(schoolId, feeStudents);
@@ -106,8 +106,8 @@ export const dashboardModule: Module = {
           formClasses.map(async (cg) => {
             const [studentCount, attendanceRows, avgResult] = await Promise.all([
               prisma.student.count({ where: { schoolId, status: "ACTIVE", currentClassGroupId: cg.id } }),
-              prisma.studentAttendance.findMany({ where: { schoolId, date: { gte: monthAgo }, classGroupId: cg.id }, select: { status: true } }),
-              prisma.reportCard.aggregate({ where: { schoolId, isPublished: true, classGroupId: cg.id }, _avg: { average: true } }),
+              prisma.studentAttendance.findMany({ where: { schoolId, date: { gte: monthAgo }, classGroupId: cg.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, select: { status: true } }),
+              prisma.reportCard.aggregate({ where: { schoolId, isPublished: true, classGroupId: cg.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, _avg: { average: true } }),
             ]);
             const present = attendanceRows.filter((row) => row.status === "PRESENT" || row.status === "LATE").length;
             return {
@@ -127,7 +127,7 @@ export const dashboardModule: Module = {
     if (role === "PARENT") {
       const parent = ctx.session.user.parent!;
       const children = await prisma.studentParent.findMany({
-        where: { parentId: parent.id },
+        where: { parentId: parent.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } },
         include: { student: { include: { user: { select: { firstName: true, lastName: true } }, classGroup: { include: { level: true } } } } },
       });
       const childIds = children.map((c) => c.studentId);

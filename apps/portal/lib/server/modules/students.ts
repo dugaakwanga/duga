@@ -140,16 +140,15 @@ export const studentsModule: Module = {
     const schoolId = ctx.session.user.schoolId;
     const level = ctx.query.get("level");
     const search = ctx.query.get("search");
-    // A withdrawn student keeps their record (and their last classGroupId,
-    // so reinstating puts them straight back) but must never appear in the
-    // normal class rosters again — they only show up via ?archived=true,
-    // the Students Archive page.
+    // A removed student keeps their record (and last classGroupId, so
+    // reinstating puts them straight back) but only withdrawn students are
+    // listed in the archive. Every non-active status stays out of live lists.
     const archived = ctx.query.get("archived") === "true";
     const section = await resolveSection(ctx);
     const students = await prisma.student.findMany({
       where: {
         schoolId,
-        status: archived ? "WITHDRAWN" : { not: "WITHDRAWN" },
+        status: archived ? "WITHDRAWN" : "ACTIVE",
         ...(section ? { section } : {}),
         ...(level ? { classGroup: { levelId: level } } : {}),
         ...(search

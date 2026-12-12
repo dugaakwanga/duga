@@ -56,7 +56,7 @@ export const libraryModule: Module = {
       role === "STUDENT"
         ? [ctx.session.user.student!.id]
         : role === "PARENT"
-          ? (await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id }, select: { studentId: true } })).map((l) => l.studentId)
+          ? (await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, select: { studentId: true } })).map((l) => l.studentId)
           : role === "TEACHER"
             ? await teacherStudentIds(ctx.session.user.teacher!.id, schoolId)
             : undefined;

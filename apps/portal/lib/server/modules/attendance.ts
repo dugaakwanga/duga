@@ -115,7 +115,7 @@ export const attendanceModule: Module = {
     let childIds: string[] | undefined;
     if (role === "STUDENT") where.studentId = ctx.session.user.student!.id;
     if (role === "PARENT") {
-      const links = await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id }, select: { studentId: true } });
+      const links = await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, select: { studentId: true } });
       childIds = links.map((l) => l.studentId);
       where.studentId = { in: childIds };
     }
@@ -232,7 +232,7 @@ export const attendanceModule: Module = {
       await assertCanBackdate(schoolId, role, dateObj);
 
       const students = await prisma.student.findMany({
-        where: { schoolId, currentClassGroupId: classGroupId, status: "ACTIVE" },
+        where: { schoolId, currentClassGroupId: classGroupId, status: "ACTIVE", user: { status: "ACTIVE" } },
         include: { user: { select: { firstName: true, lastName: true } } },
         orderBy: [{ user: { lastName: "asc" } }, { user: { firstName: "asc" } }],
       });

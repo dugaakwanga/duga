@@ -248,7 +248,7 @@ export const resultsModule: Module = {
         : [];
       const visibleClassGroupIds = [...new Set([...formClasses, ...headClasses].map((group) => group.id))];
       const reportCards = visibleClassGroupIds.length ? await prisma.reportCard.findMany({
-        where: { schoolId, classGroupId: { in: visibleClassGroupIds } },
+        where: { schoolId, classGroupId: { in: visibleClassGroupIds }, student: { status: "ACTIVE", user: { status: "ACTIVE" } } },
         include: { term: { include: { session: true } }, student: { select: { id: true, photoUrl: true, admissionNumber: true, gender: true, user: { select: { firstName: true, lastName: true } } } }, classGroup: { include: { level: true } }, items: { include: { subject: true }, orderBy: { position: "asc" } } },
         orderBy: [{ term: { startDate: "desc" } }, { student: { user: { lastName: "asc" } } }],
         take: 500,
@@ -297,10 +297,10 @@ export const resultsModule: Module = {
       const studentIds =
         role === "STUDENT"
           ? [ctx.session.user.student!.id]
-          : (await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id }, select: { studentId: true } })).map((l) => l.studentId);
+          : (await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, select: { studentId: true } })).map((l) => l.studentId);
 
       const reportCards = await prisma.reportCard.findMany({
-        where: { schoolId, studentId: { in: studentIds } },
+        where: { schoolId, studentId: { in: studentIds }, student: { status: "ACTIVE", user: { status: "ACTIVE" } } },
         include: { term: { include: { session: true } }, student: { select: { id: true, photoUrl: true, admissionNumber: true, gender: true, feeAmount: true, feeDays: true, feePaidThrough: true, user: { select: { firstName: true, lastName: true } } } }, classGroup: { include: { level: true } } },
         orderBy: { createdAt: "desc" },
       });
@@ -336,14 +336,14 @@ export const resultsModule: Module = {
     const activeTermId = (terms.find((t) => t.status === "ACTIVE") ?? terms[0])?.id;
     const [reportCards, classSubjects] = await Promise.all([
       prisma.reportCard.findMany({
-        where: { schoolId, ...(section ? { classGroup: { level: { section } } } : {}) },
+        where: { schoolId, student: { status: "ACTIVE", user: { status: "ACTIVE" } }, ...(section ? { classGroup: { level: { section } } } : {}) },
         include: { term: { include: { session: true } }, student: { select: { id: true, photoUrl: true, admissionNumber: true, gender: true, user: { select: { firstName: true, lastName: true } } } }, classGroup: { include: { level: true } }, items: { include: { subject: true }, orderBy: { position: "asc" } } },
         orderBy: { createdAt: "desc" },
         take: 500,
       }),
       prisma.classSubject.findMany({
         where: { schoolId, ...(section ? { classGroup: { level: { section } } } : {}) },
-        include: { subject: true, classGroup: { include: { level: true, students: { where: { status: "ACTIVE" }, select: { id: true } } } } },
+        include: { subject: true, classGroup: { include: { level: true, students: { where: { status: "ACTIVE", user: { status: "ACTIVE" } }, select: { id: true } } } } },
       }),
     ]);
     const submissions = await submissionSummary(schoolId, classSubjects, activeTermId);
@@ -811,7 +811,7 @@ export const resultsModule: Module = {
       const [cs, term] = await Promise.all([
         prisma.classSubject.findFirst({
           where: { id: classSubjectId, schoolId },
-          include: { subject: true, classGroup: { include: { level: true, students: { where: { schoolId, status: "ACTIVE" }, include: { user: { select: { firstName: true, lastName: true } } } } } } },
+          include: { subject: true, classGroup: { include: { level: true, students: { where: { schoolId, status: "ACTIVE", user: { status: "ACTIVE" } }, include: { user: { select: { firstName: true, lastName: true } } } } } } },
         }),
         prisma.term.findFirst({ where: { id: termId, schoolId }, select: { id: true } }),
       ]);

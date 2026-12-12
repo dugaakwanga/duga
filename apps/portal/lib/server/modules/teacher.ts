@@ -26,7 +26,12 @@ export const teacherModule: Module = {
       where,
       include: {
         subject: true,
-        classGroup: { include: { level: true, _count: { select: { students: true } } } },
+        classGroup: {
+          include: {
+            level: true,
+            _count: { select: { students: { where: { status: "ACTIVE", user: { status: "ACTIVE" } } } } },
+          },
+        },
         teacher: { include: { user: { select: { firstName: true, lastName: true } } } },
         _count: { select: { lessonNotes: true, assignments: true, tests: true } },
       },
@@ -49,7 +54,7 @@ export const teacherModule: Module = {
           role === "OWNER" || role === "ADMIN"
             ? { schoolId, ...(section ? { level: { section } } : {}) }
             : { classSubjects: { some: { teacherId: teacher!.id, ...(section ? { classGroup: { level: { section } } } : {}) } } },
-        include: { level: true, session: true, _count: { select: { students: true, classSubjects: true } } },
+        include: { level: true, session: true, _count: { select: { students: { where: { status: "ACTIVE", user: { status: "ACTIVE" } } }, classSubjects: true } } },
         orderBy: { createdAt: "asc" },
         take: 100,
       });
@@ -66,7 +71,7 @@ export const teacherModule: Module = {
       const section = await resolveSection(ctx);
       const groups = await prisma.classGroup.findMany({
         where: role === "OWNER" || role === "ADMIN" ? { schoolId, ...(section ? { level: { section } } : {}) } : { formTeacherId: teacher!.id, ...(section ? { level: { section } } : {}) },
-        include: { level: true, _count: { select: { students: true } } },
+        include: { level: true, _count: { select: { students: { where: { status: "ACTIVE", user: { status: "ACTIVE" } } } } } },
         orderBy: { createdAt: "asc" },
         take: 100,
       });
@@ -203,7 +208,7 @@ export const teacherModule: Module = {
 
       const formClasses = await prisma.classGroup.findMany({
         where: { schoolId, formTeacherId: teacher.id },
-        include: { level: true, _count: { select: { students: true } } },
+        include: { level: true, _count: { select: { students: { where: { status: "ACTIVE", user: { status: "ACTIVE" } } } } } },
         orderBy: { createdAt: "asc" },
       });
       if (formClasses.length === 0) throw new Error("You are not a class teacher for any class");
@@ -214,7 +219,7 @@ export const teacherModule: Module = {
       const activeTerm = await prisma.term.findFirst({ where: { schoolId, status: "ACTIVE" }, orderBy: { createdAt: "desc" } });
       const [roster, classSubjects] = await Promise.all([
         prisma.student.findMany({
-          where: { schoolId, currentClassGroupId: selected.id, status: "ACTIVE" },
+          where: { schoolId, currentClassGroupId: selected.id, status: "ACTIVE", user: { status: "ACTIVE" } },
           include: { user: { select: { firstName: true, lastName: true } } },
           orderBy: [{ user: { lastName: "asc" } }, { user: { firstName: "asc" } }],
         }),
@@ -229,7 +234,7 @@ export const teacherModule: Module = {
       const since = new Date();
       since.setDate(since.getDate() - 6);
       const attendanceRows = await prisma.studentAttendance.findMany({
-        where: { schoolId, classGroupId: selected.id, date: { gte: since } },
+        where: { schoolId, classGroupId: selected.id, date: { gte: since }, studentId: { in: studentIds } },
         select: { date: true, status: true },
       });
       const buckets = new Map<string, { present: number; total: number }>();
@@ -344,7 +349,7 @@ export const teacherModule: Module = {
       if (!studentId) throw new Error("studentId required");
 
       const student = await prisma.student.findFirst({
-        where: { id: studentId, schoolId },
+        where: { id: studentId, schoolId, status: "ACTIVE", user: { status: "ACTIVE" } },
         include: { user: { select: { firstName: true, lastName: true } }, classGroup: { include: { level: true } } },
       });
       if (!student || !student.classGroup || student.classGroup.formTeacherId !== teacher.id) {

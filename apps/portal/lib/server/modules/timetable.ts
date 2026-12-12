@@ -232,7 +232,7 @@ export const timetableModule: Module = {
       entriesWhere.classGroupId = classGroupId;
       examClassGroupIds = [classGroupId];
     } else if (role === "PARENT") {
-      const links = await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id }, include: { student: { select: { currentClassGroupId: true } } } });
+      const links = await prisma.studentParent.findMany({ where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, include: { student: { select: { currentClassGroupId: true } } } });
       const groups = [...new Set(links.map((l) => l.student.currentClassGroupId).filter((id): id is string => !!id))];
       entriesWhere.classGroupId = { in: groups };
       examClassGroupIds = groups;

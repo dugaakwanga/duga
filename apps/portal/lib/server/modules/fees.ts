@@ -283,7 +283,7 @@ export const feesModule: Module = {
     }
     if (role === "PARENT") {
       const links = await prisma.studentParent.findMany({
-        where: { parentId: ctx.session.user.parent!.id },
+        where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } },
         include: { student: { select: { id: true, feeAmount: true, feeDays: true, feeStartDate: true, feePaidThrough: true, user: { select: { firstName: true, lastName: true } } } } },
       });
       const childIds = links.map((l) => l.studentId);

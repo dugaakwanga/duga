@@ -19,7 +19,7 @@ async function visibleClassIds(ctx: Ctx): Promise<string[] | undefined> {
   }
   if (role === "STUDENT") return student?.currentClassGroupId ? [student.currentClassGroupId] : [];
   if (role === "PARENT" && parent) {
-    const links = await prisma.studentParent.findMany({ where: { parentId: parent.id }, select: { student: { select: { currentClassGroupId: true } } } });
+    const links = await prisma.studentParent.findMany({ where: { parentId: parent.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, select: { student: { select: { currentClassGroupId: true } } } });
     return [...new Set(links.map((link) => link.student.currentClassGroupId).filter((id): id is string => !!id))];
   }
   return [];
@@ -56,7 +56,7 @@ export const classesModule: Module = {
           session: true,
           formTeacher: { include: { user: { select: { firstName: true, lastName: true } } } },
           classSubjects: { include: { subject: { select: { id: true, name: true, section: true } }, teacher: { include: { user: { select: { firstName: true, lastName: true } } } } } },
-          _count: { select: { students: true } },
+          _count: { select: { students: { where: { status: "ACTIVE", user: { status: "ACTIVE" } } } } },
         },
         orderBy: { createdAt: "asc" },
       }),

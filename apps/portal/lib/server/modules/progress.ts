@@ -238,7 +238,7 @@ export const progressModule: Module = {
     } else if (role === "STUDENT" && student) {
       ids = [student.id];
     } else if (role === "PARENT" && parent) {
-      const links = await prisma.studentParent.findMany({ where: { parentId: parent.id }, select: { studentId: true } });
+      const links = await prisma.studentParent.findMany({ where: { parentId: parent.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } }, select: { studentId: true } });
       ids = links.map((l) => l.studentId);
     }
 

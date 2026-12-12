@@ -65,7 +65,7 @@ async function syncGameTargets(schoolId: string, gameId: string, classGroupIds: 
 
 async function childrenOfParent(ctx: Ctx): Promise<string[]> {
   const links = await prisma.studentParent.findMany({
-    where: { parentId: ctx.session.user.parent!.id },
+    where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } },
     select: { studentId: true },
   });
   return links.map((l) => l.studentId);
@@ -76,7 +76,7 @@ async function consumerStudents(ctx: Ctx) {
   if (student) return [{ id: student.id, classGroupId: student.currentClassGroupId }];
   if (ctx.session.user.role !== "PARENT") return [];
   const links = await prisma.studentParent.findMany({
-    where: { parentId: ctx.session.user.parent!.id },
+    where: { parentId: ctx.session.user.parent!.id, student: { status: "ACTIVE", user: { status: "ACTIVE" } } },
     select: { student: { select: { id: true, currentClassGroupId: true } } },
   });
   return links.map((link) => ({ id: link.student.id, classGroupId: link.student.currentClassGroupId }));
